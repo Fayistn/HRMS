@@ -1,0 +1,7 @@
+@extends('landlord.layouts.app')
+@section('title', 'Companies — V1')
+@section('content')
+<div class="d-flex flex-wrap justify-content-between gap-3 mb-4"><div><h1 class="h3 fw-bold">Companies</h1><p class="text-muted mb-0">Find a company, finish its setup, or manage access.</p></div><a class="btn btn-primary align-self-center" href="{{ route('landlord.tenants.create') }}">Add company</a></div>
+@if(request("access") === "valid")<p class="small text-success">Showing active companies with a valid subscription. Use Clear to see all companies.</p>@endif<form class="row g-2 mb-4" method="GET">@if(request("access") === "valid")<input type="hidden" name="access" value="valid">@endif<div class="col-md-6"><label for="search" class="form-label">Search companies</label><input id="search" name="search" class="form-control" value="{{ $search }}" placeholder="Company, workspace, contact name, email or phone"></div><div class="col-md-3"><label for="status" class="form-label">Workspace status</label><select id="status" name="status" class="form-select"><option value="">All statuses</option>@foreach(['pending','active','suspended'] as $option)<option value="{{ $option }}" @selected($status===$option)>{{ ucfirst($option) }}</option>@endforeach</select></div><div class="col-md-3 d-flex align-items-end gap-2"><button class="btn btn-primary">Search</button><a class="btn btn-light border" href="{{ route('landlord.tenants.index') }}">Clear</a></div></form>
+<div class="card">@include('landlord.tenants.table')</div><div class="mt-3">{{ $tenants->links() }}</div>
+@endsection

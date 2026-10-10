@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Requests\Tenant;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class ReturnAssetRequest extends FormRequest
+{
+    /**
+     * Determine if the user is authorized to make this request.
+     */
+    public function authorize(): bool
+    {
+        return auth()->check() && (
+            auth()->user()->hasPermission('manage_assets')
+        );
+    }
+
+    /**
+     * Get the validation rules that apply to the request.
+     *
+     * @return array<string, mixed>
+     */
+    public function rules(): array
+    {
+        return [
+            'returned_date' => ['required', 'date'],
+            'condition_on_return' => ['required', 'string', 'max:100'],
+            'notes' => ['nullable', 'string'],
+        ];
+    }
+}

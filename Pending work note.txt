@@ -1,0 +1,43 @@
+UI 
+-----
+1. It should be responsive of whole the application.
+
+Demo
+-----
+How we can implement this demo use on the application?
+
+Pricing & Subscription Plans
+---------------------------
+1. Is need to show price range depend on the countries and these currency?
+2. Set correct price range.
+3. Is it correct on each plan available module? Does need to modify or add or delete any  of the subscription plan?
+4. Check the plan available modules are only get in that plan against subscribed application?
+5. If the plan will expiry, then how to handle it on professional way? 
+6. Does we need to implement payment gateway to pay the subscription?
+7. What mean by employees count on each plan? Which are the measurement to decide how many employee allocating on the each plan? Check it correctly working on the application.
+8. Does we keep a log of plan? Because after a while we can trace the plan amount variation.
+9. What is the logic of plan Inactive? What happened already running subscription on this plan?. What will do actually if need to remove a particular plan? What are the standard way of manage it?
+
+
+Register New Client Company
+----------------------------
+1. We need a extra field on this form to write the description about the company as admin level. For example if new company come from a referal through our already existing client or it from social media lead then we should mention to it.
+2. We need to collect 2 number of a company. One is primary and another one is alternative number. 
+ That should be like person name, person roll on the company and thier phone number.
+3. How to manage currency decimal position?
+ Does we need to bring this option?
+ If it use in our option then how can manage this through out on the application?
+4. Show the montly and yearly amount on plan listing cards.
+5. check what happens if the uncheck of "Automatically approve and provision database immediately"?
+6. Company Admin credentials: Prevent same credentials of different clients.
+7. Do we need to collect other kinds of data like TRN number and other? I don't agree to messy data from the client. But essential details need to be collect.
+8. Show a confirmation with enterd details while click to register a new client.
+9. What happens if a client goes to suspended it? A description box(Optional) need to write the reason of the suspended.
+10. Which date we should consider as Subscription Started date whether it is company register date or approval date. 
+11. What is the invoice 
+12. We need a option for editing
+
+
+Platform Overview:
+1. Show the "Suspended" tenant card also
+
