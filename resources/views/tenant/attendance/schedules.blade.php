@@ -76,7 +76,7 @@
                             @unless($schedule->is_active)<span class="badge bg-secondary bg-opacity-10 text-secondary border">Inactive</span>@endunless
                         </div>
                         <div class="text-secondary small">
-                            {{ \Carbon\Carbon::parse($schedule->shift_start)->format('g:i A') }}–{{ \Carbon\Carbon::parse($schedule->shift_end)->format('g:i A') }}
+                            {{ \Carbon\Carbon::parse($schedule->shift_start)->format(\App\Support\CompanyTime::pattern()) }}–{{ \Carbon\Carbon::parse($schedule->shift_end)->format(\App\Support\CompanyTime::pattern()) }} @if($schedule->ends_next_day)<span class="badge text-bg-light border">Next day</span>@endif
                             <span class="mx-1">·</span>
                             {{ $workingDayLabels ?: 'No working days' }}
                         </div>
@@ -314,6 +314,7 @@
             const $form = $(this);
             const $start = $form.find('[name="shift_start"]');
             const $end = $form.find('[name="shift_end"]');
+            const $nextDay = $form.find('[data-ends-next-day]');
             const $break = $form.find('[name="unpaid_break_minutes"]');
             const $standardDay = $form.find('[data-standard-day-minutes]');
             const $halfDay = $form.find('[name="half_day_minutes"]');
@@ -343,8 +344,8 @@
 
                 const [startHour, startMinute] = start.split(':').map(Number);
                 const [endHour, endMinute] = end.split(':').map(Number);
-                const shiftMinutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute);
-                const standardMinutes = shiftMinutes - breakMinutes;
+                const shiftMinutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute) + ($nextDay.prop('checked') ? 1440 : 0);
+                const standardMinutes = shiftMinutes > 0 && shiftMinutes <= 1440 ? shiftMinutes - breakMinutes : 0;
 
                 $standardDay.val(standardMinutes > 0 ? standardMinutes : '');
                 if (!customHalfDay) {
@@ -355,7 +356,7 @@
                 }
             }
 
-            $start.add($end).add($break).on('input change', updateStandardDay);
+            $start.add($end).add($break).add($nextDay).on('input change', updateStandardDay);
             $customHalfDay.on('change', updateStandardDay);
             $customOvertime.on('change', updateStandardDay);
             updateStandardDay();

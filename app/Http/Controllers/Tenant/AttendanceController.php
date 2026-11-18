@@ -16,6 +16,7 @@ use App\Models\Tenant\Employee;
 use App\Services\Tenant\AttendanceService;
 use App\Services\Tenant\OvertimeService;
 use App\Services\Tenant\PayrollPeriodGuard;
+use App\Support\CompanyTime;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -112,7 +113,7 @@ class AttendanceController extends Controller
 
         // 4. Logged-in employee's today status
         $loggedInEmployee = auth()->user()->employee;
-        $todayRecord = $loggedInEmployee ? Attendance::where('employee_id', $loggedInEmployee->id)->whereDate('date', now()->toDateString())->first() : null;
+        $todayRecord = $loggedInEmployee ? $loggedInEmployee->current_shift_attendance : null;
         $personalAttendance = $isSelfServiceAttendance && $loggedInEmployee
             ? Attendance::where('employee_id', $loggedInEmployee->id)->whereDate('date', $date)->first()
             : null;
@@ -249,15 +250,19 @@ class AttendanceController extends Controller
 
         try {
             $attendance = $this->attendanceService->clockIn($employee, [
+                ...$request->only(['challenge', 'latitude', 'longitude', 'accuracy', 'captured_at', 'location_error']),
                 'notes' => $request->input('notes'),
                 'location' => $request->input('location'),
                 'ip' => $request->ip(),
             ]);
 
-            $timeFormatted = Carbon::parse($attendance->clock_in)->format('h:i A');
+            $timeFormatted = Carbon::parse($attendance->clock_in)->format(CompanyTime::pattern());
             $statusText = $attendance->status === 'late' ? ' (Late Arrival recorded)' : '';
+            $verification = ucfirst(str_replace('_', ' ', $attendance->punches()->latest('id')->first()?->verification['result'] ?? 'unrestricted'));
 
-            return back()->with('success', "Clocked in successfully at {$timeFormatted}{$statusText}!");
+            return back()->with('success', "Clocked in successfully at {$timeFormatted}{$statusText}! {$verification}.");
+        } catch (\App\Services\Tenant\AttendanceVerificationException $e) {
+            return back()->with('error', $e->getMessage())->with('attendance_verification_attempt', $e->attemptId);
         } catch (InvalidArgumentException $e) {
             return back()->with('error', $e->getMessage());
         } catch (Throwable $e) {
@@ -272,6 +277,11 @@ class AttendanceController extends Controller
      */
     public function clockOut(Request $request): RedirectResponse
     {
+        $request->validate([
+            'challenge' => 'nullable|string|size:64', 'latitude' => 'nullable|numeric|between:-90,90',
+            'longitude' => 'nullable|numeric|between:-180,180', 'accuracy' => 'nullable|numeric|min:0',
+            'captured_at' => 'nullable|numeric', 'notes' => 'nullable|string|max:255',
+        ]);
         $employee = auth()->user()->employee;
 
         if (! $employee) {
@@ -280,14 +290,18 @@ class AttendanceController extends Controller
 
         try {
             $attendance = $this->attendanceService->clockOut($employee, [
+                ...$request->only(['challenge', 'latitude', 'longitude', 'accuracy', 'captured_at', 'location_error']),
                 'notes' => $request->input('notes'),
             ]);
 
-            $timeFormatted = Carbon::parse($attendance->clock_out)->format('h:i A');
+            $timeFormatted = Carbon::parse($attendance->clock_out)->format(CompanyTime::pattern()).' on '.($attendance->clock_out_date ?? $attendance->date)->format('d M');
 
             $summary = "Total time worked: {$attendance->formatted_total_hours}.";
+            $verification = ucfirst(str_replace('_', ' ', $attendance->punches()->latest('id')->first()?->verification['result'] ?? 'unrestricted'));
 
-            return back()->with('success', "Clocked out successfully at {$timeFormatted}! {$summary}");
+            return back()->with('success', "Clocked out successfully at {$timeFormatted}! {$summary} {$verification}.");
+        } catch (\App\Services\Tenant\AttendanceVerificationException $e) {
+            return back()->with('error', $e->getMessage())->with('attendance_verification_attempt', $e->attemptId);
         } catch (InvalidArgumentException $e) {
             return back()->with('error', $e->getMessage());
         } catch (Throwable $e) {

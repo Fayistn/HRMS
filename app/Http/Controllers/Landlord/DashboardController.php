@@ -7,6 +7,7 @@ namespace App\Http\Controllers\Landlord;
 use App\Http\Controllers\Controller;
 use App\Models\Landlord\Plan;
 use App\Models\Landlord\Subscription;
+use App\Models\Landlord\SubscriptionPaymentSubmission;
 use App\Models\Landlord\Tenant;
 use Illuminate\View\View;
 
@@ -51,6 +52,8 @@ class DashboardController extends Controller
                 $q->whereDoesntHave('subscription', fn ($q) => $q->currentlyValid())->orWhereHas('subscription', fn ($q) => $q->where('status', 'past_due'));
             })->count(),
             'recentTenants' => $recentTenants,
+            'paymentsPending' => SubscriptionPaymentSubmission::where('status', 'pending')->count(),
+            'inGrace' => Subscription::whereNotNull('billing_managed_at')->where('expires_at', '<=', now())->where('grace_ends_at', '>', now())->where('cancel_at_period_end', false)->count(),
         ]);
     }
 }

@@ -12,9 +12,11 @@ use App\Http\Requests\Landlord\StoreTenantRequest;
 use App\Http\Requests\Landlord\UpdateSubscriptionRequest;
 use App\Http\Requests\Landlord\UpdateTenantRequest;
 use App\Http\Requests\Landlord\UpdateTenantStatusRequest;
+use App\Models\Landlord\BillingEvent;
 use App\Models\Landlord\Country;
 use App\Models\Landlord\LandlordUser;
 use App\Models\Landlord\PlanPrice;
+use App\Models\Landlord\SubscriptionChange;
 use App\Models\Landlord\Tenant;
 use App\Services\Landlord\CompanyActivityLogger;
 use App\Services\Landlord\TenantLifecycleService;
@@ -181,7 +183,7 @@ class TenantController extends Controller
             ->where('is_active', true)
             ->whereNotNull('per_user_monthly')
             ->whereNotNull('per_user_yearly')
-            ->whereHas('plan', fn ($query) => $query->where('is_active', true)->orWhere('id', $tenant->subscription?->plan_id))
+            ->selectableFor($tenant->subscription)
             ->get()
             ->sortBy(fn (PlanPrice $price) => $price->plan?->id)
             ->values();
@@ -193,7 +195,10 @@ class TenantController extends Controller
             $usedUsers = null;
         }
 
-        return view('landlord.tenants.show', compact('tenant', 'planPrices', 'usedUsers'));
+        $billingChanges = SubscriptionChange::where('subscription_id', $tenant->subscription?->id)->whereIn('status', ['pending', 'funded'])->get();
+        $billingEvents = BillingEvent::where('tenant_id', $tenant->id)->latest()->limit(30)->get();
+
+        return view('landlord.tenants.show', compact('tenant', 'planPrices', 'usedUsers', 'billingChanges', 'billingEvents'));
     }
 
     /**
@@ -263,7 +268,8 @@ class TenantController extends Controller
             $this->tenantLifecycleService->approve(
                 $tenant,
                 $administrator,
-                (string) $request->validated('initial_admin_password')
+                (string) $request->validated('initial_admin_password'),
+                $request->validated('admin_account_type', 'employee') === 'employee'
             );
         } catch (InvalidArgumentException $exception) {
             return back()->with('error', $exception->getMessage());
