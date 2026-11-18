@@ -33,9 +33,11 @@ final class AttendanceOvertimeController extends Controller
     private function save(array $entries): RedirectResponse
     {
         try {
-            resolve(OvertimeService::class)->confirm($entries, auth()->user());
+            $recalculated = resolve(OvertimeService::class)->confirm($entries, auth()->user());
 
-            return back()->with('success', 'Payable OT confirmed. Recalculate any payroll draft before approval.');
+            return back()->with('success', $recalculated
+                ? 'Payable OT confirmed and the affected payroll draft(s) recalculated. Review the updated salary before approval.'
+                : 'Payable OT confirmed. No existing payroll draft needed recalculation.');
         } catch (InvalidArgumentException $error) {
             return back()->withInput()->with('error', $error->getMessage());
         }
