@@ -54,6 +54,11 @@ class AuthController extends Controller
             $request->session()->regenerate();
             $request->session()->put('authenticated_tenant_id', $request->attributes->get('tenant')->id);
 
+            $tenant = $request->attributes->get('tenant');
+            if ((! $tenant->subscription?->isValid() || in_array($tenant->status, ['suspended', 'terminated'], true)) && $user->hasPermission('manage_billing')) {
+                return redirect()->route('tenant.billing.index')->with('success', "Welcome back, {$user->name}!");
+            }
+
             return redirect()->intended(route('tenant.dashboard'))
                 ->with('success', "Welcome back, {$user->name}!");
         }

@@ -71,6 +71,45 @@ class TenantEmployeeTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_real_jpeg_avatar_can_be_created_and_replaced_through_the_employee_forms(): void
+    {
+        Storage::fake('public');
+        $this->post('http://empcorp.localhost:8000/login', [
+            'email' => 'admin@empcorp.test', 'password' => 'Password@123',
+        ])->assertSessionHasNoErrors();
+        $payload = [
+            'first_name' => 'Photo employee', 'email' => 'photo@empcorp.test',
+            'joining_date' => '2026-01-01', 'employment_type' => 'full_time', 'employment_status' => 'active',
+        ];
+        $photo = new UploadedFile(base_path('tests/Fixtures/employee-avatar.jpeg'), 'images (1).jpeg', null, null, true);
+        $this->assertSame('image/jpeg', $photo->getMimeType());
+        $this->assertSame(35787, $photo->getSize());
+        $this->post('http://empcorp.localhost:8000/employees', [...$payload, 'avatar' => $photo])->assertSessionHasNoErrors();
+        $employee = Employee::where('email', 'photo@empcorp.test')->firstOrFail();
+        $oldAvatar = $employee->avatar_path;
+        $this->assertStringStartsWith('tenants/empcorp/avatars/', $oldAvatar);
+        Storage::disk('public')->assertExists($oldAvatar);
+        $this->get('http://empcorp.localhost:8000/employees/'.$employee->id)->assertOk()->assertSee('storage/'.$oldAvatar);
+
+        $replacement = new UploadedFile(base_path('tests/Fixtures/employee-avatar.jpeg'), 'replacement.jpeg', null, null, true);
+        $endpoint = 'http://empcorp.localhost:8000/employees/'.$employee->id;
+        $update = [...$payload, 'employee_code' => $employee->employee_code, '_method' => 'PUT'];
+        $this->post($endpoint, [...$update, 'avatar' => $replacement])->assertSessionHasNoErrors()->assertRedirect($endpoint);
+        $newAvatar = $employee->refresh()->avatar_path;
+        $this->assertNotSame($oldAvatar, $newAvatar);
+        Storage::disk('public')->assertExists($newAvatar);
+        Storage::disk('public')->assertMissing($oldAvatar);
+        $this->assertSame(file_get_contents(base_path('tests/Fixtures/employee-avatar.jpeg')), Storage::disk('public')->get($newAvatar));
+        $this->get($endpoint)->assertOk()->assertSee('storage/'.$newAvatar);
+
+        $invalidContent = UploadedFile::fake()->createWithContent('invalid.txt', 'This is not an image.');
+        $invalidImage = new UploadedFile($invalidContent->getPathname(), 'invalid.jpeg', null, null, true);
+        $this->post($endpoint, [...$update, 'avatar' => $invalidImage])
+            ->assertSessionHasErrors('avatar');
+        $this->assertSame($newAvatar, $employee->refresh()->avatar_path);
+        Storage::disk('public')->assertExists($newAvatar);
+    }
+
     /**
      * Test profile creation followed by salary and ESS setup in their own submodules.
      */

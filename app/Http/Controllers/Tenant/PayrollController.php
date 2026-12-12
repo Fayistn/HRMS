@@ -17,6 +17,7 @@ use App\Services\Tenant\OvertimeService;
 use App\Services\Tenant\PayrollAdjustmentService;
 use App\Services\Tenant\PayrollService;
 use App\Services\Tenant\SalaryBreakdownService;
+use App\Support\PayrollAttendanceSummary;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -85,7 +86,7 @@ class PayrollController extends Controller
      */
     public function index(Request $request): View
     {
-        $payrolls = Payroll::with(['processor'])
+        $payrolls = Payroll::with(['processor', 'preparedBy'])
             ->orderBy('year', 'desc')
             ->orderBy('month', 'desc')
             ->paginate(12);
@@ -107,11 +108,7 @@ class PayrollController extends Controller
      */
     public function store(GeneratePayrollRequest $request): RedirectResponse
     {
-        $processor = auth()->user()->employee;
-
-        if (! $processor) {
-            return back()->with('error', 'Payroll processing user must be linked to an employee profile.');
-        }
+        $processor = auth()->user();
 
         try {
             $payroll = $this->payrollService->generateMonthlyPayroll(
@@ -142,6 +139,9 @@ class PayrollController extends Controller
 
         return view('tenant.payroll.show', [
             'payroll' => $payroll,
+            'attendancePendingDays' => $payroll->salarySlips->mapWithKeys(fn (SalarySlip $slip): array => [
+                $slip->id => PayrollAttendanceSummary::pendingDays($slip->calculation_snapshot),
+            ]),
             'overtimeRows' => $payroll->status === 'draft' ? resolve(OvertimeService::class)->rows(Attendance::with('employee')
                 ->whereIn('employee_id', $payroll->salarySlips->pluck('employee_id'))
                 ->whereYear('date', $payroll->year)->whereMonth('date', $payroll->month)->get()) : [],
@@ -153,11 +153,7 @@ class PayrollController extends Controller
      */
     public function approve(Payroll $payroll): RedirectResponse
     {
-        $approver = auth()->user()->employee;
-
-        if (! $approver) {
-            return back()->with('error', 'Approving user must be associated with an active employee.');
-        }
+        $approver = auth()->user();
 
         try {
             $this->payrollService->approvePayroll($payroll, $approver);
@@ -204,6 +200,7 @@ class PayrollController extends Controller
     public function mySlips(Request $request): View
     {
         $employee = auth()->user()->employee;
+        abort_unless($employee, 403, 'Personal payslips require an employee profile.');
         $slips = $employee ? $this->payrollService->getEmployeeSalarySlips($employee) : collect();
 
         return view('tenant.payroll.my_slips', [
@@ -219,7 +216,10 @@ class PayrollController extends Controller
     {
         $this->authorizeSlip($slip);
 
-        return view('tenant.payroll.print_slip', ['slip' => $slip]);
+        return view('tenant.payroll.print_slip', [
+            'slip' => $slip,
+            'pendingDays' => PayrollAttendanceSummary::pendingDays($slip->calculation_snapshot),
+        ]);
     }
 
     public function breakdown(SalarySlip $slip, SalaryBreakdownService $breakdownService): View

@@ -7,13 +7,32 @@ $(function () {
         const $confirm = $form.find('[name="override_confirmed"][type="checkbox"]');
         const $reason = $form.find('[name="override_reason"]');
         const $save = $form.find('[type="submit"]');
+        const $timeSummary = $form.find('.attendance-time-summary');
         let request = null, version = 0, timer = null, review = null, busy = false;
+        function updateSelectedStatus() {
+            const selectedLabel = $form.find('[name="status"] option:selected').text().trim();
+            $timeSummary.find('[data-selected-status]').text(selectedLabel || '—');
+        }
+        function formatMinutes(minutes) {
+            if (!Number.isInteger(minutes) || minutes < 0) return '—';
+            const hours = Math.floor(minutes / 60);
+            const remainder = minutes % 60;
+            return hours > 0 ? hours + 'h' + (remainder > 0 ? ' ' + remainder + 'm' : '') : remainder + 'm';
+        }
+        function resetTimeSummary(pending = false) {
+            updateSelectedStatus();
+            $timeSummary.attr('aria-busy', String(pending));
+            $timeSummary.find('[data-duration]').text('—');
+        }
         function list(selector, messages) {
             const $list = $panel.find(selector).empty().toggleClass('d-none', messages.length === 0);
             messages.forEach(message => $('<li>').text(message).appendTo($list));
         }
         function render(data) {
             review = data;
+            $timeSummary.attr('aria-busy', 'false');
+            $timeSummary.find('[data-duration="worked"]').text(formatMinutes(data.duration.worked_minutes));
+            $timeSummary.find('[data-duration="break"]').text(formatMinutes(data.duration.break_minutes));
             $form.find('[name="break_minutes"]').attr('max', data.max_break_minutes);
             $form.find('.break-limit').text('Maximum for this entry: ' + data.max_break_minutes + ' min.');
             $form.find('[name="break_minutes"]').attr('placeholder', data.duration.break_minutes === null ? 'Scheduled break' : data.duration.break_minutes + ' (scheduled default)');
@@ -23,9 +42,7 @@ $(function () {
             $panel.toggleClass('bg-warning-subtle', data.warnings.length > 0);
             const context = data.context;
             const parts = [context.schedule_name || 'No work schedule'];
-            if (context.shift_start) parts.push('Starts ' + context.shift_start.slice(0, 5) + ' · Grace ' + context.grace_minutes + ' min');
-            if (data.duration.worked_minutes !== null) parts.push('Worked: ' + data.duration.worked_minutes + ' min after break');
-            if (data.duration.break_minutes !== null) parts.push('Break deducted: ' + data.duration.break_minutes + ' min');
+            if (context.shift_start) parts.push('Starts ' + window.CompanyClock.format(context.shift_start, @json(\App\Support\CompanyTime::mode())) + ' · Grace ' + context.grace_minutes + ' min');
             $panel.find('.review-context').text(parts.join(' · '));
             const different = data.suggested_status && data.suggested_status !== $form.find('[name="status"]').val();
             $panel.find('.review-suggestion').toggleClass('d-none', !different);
@@ -39,6 +56,13 @@ $(function () {
             $save.prop('disabled', busy || data.errors.length > 0);
         }
         function check() {
+            resetTimeSummary();
+            const startDate = $form.find('[name="date"]').val();
+            if (startDate) {
+                const nextDate = new Date(startDate + 'T00:00:00Z');
+                nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+                $form.find('[name="clock_out_date"]').attr({ min: startDate, max: nextDate.toISOString().slice(0, 10) });
+            }
             if (request) request.abort();
             const savedReason = $panel.attr('data-saved-reason') || '';
             $panel.find('.saved-exception-text').text(savedReason);
@@ -58,11 +82,13 @@ $(function () {
             }
             $panel.find('.review-context').text('Checking attendance…');
             $panel.find('.review-retry').addClass('d-none');
+            $timeSummary.attr('aria-busy', 'true');
             request = $.ajax({ url: $form.attr('data-review-url'), method: 'POST', data, headers: { Accept: 'application/json' } });
             request.done(response => { if (current === version) render(response); });
             request.fail((xhr, status) => {
                 if (status === 'abort' || current !== version) return;
                 review = null;
+                resetTimeSummary();
                 const response = xhr.responseJSON || {};
                 const errors = response.errors ? Object.values(response.errors).flat() : [response.message || 'Attendance could not be checked. Please try again.'];
                 list('.review-errors', errors);
@@ -76,6 +102,7 @@ $(function () {
             return request;
         }
         function changed() {
+            resetTimeSummary(true);
             $confirm.prop('checked', false);
             $reason.prop('disabled', true).prop('required', false);
             $panel.find('.review-override, .review-suggestion, .review-retry').addClass('d-none');
@@ -90,10 +117,13 @@ $(function () {
             $save.prop('disabled', false);
             timer = setTimeout(check, 250);
         }
-        $form.find('[name="employee_id"], [name="date"], [name="clock_in"], [name="clock_out"], [name="status"], [name="break_minutes"]').on('input change', changed);
-        $form.find('[name="status"]').on('change', function () {
+        $form.find('[name="employee_id"], [name="date"], [name="clock_in"], [name="clock_out"], [name="clock_out_date"], [name="status"], [name="break_minutes"]').on('input change', changed);
+        $form.find('[name="date"]').on('change', function () {
+            $form.find('[name="clock_out_date"]').val($(this).val());
+        });
+        $form.find('[name="status"]').on('change' , function () {
             if (['absent', 'on_leave', 'holiday'].includes($(this).val())) {
-                $form.find('[name="clock_in"], [name="clock_out"]').val('');
+                $form.find('[name="clock_in"], [name="clock_out"]').val('').trigger('change');
             }
         });
         $confirm.on('change', function () { $reason.prop('required', $(this).prop('checked')); });
@@ -101,7 +131,13 @@ $(function () {
         $panel.find('.apply-suggestion').on('click', function () {
             if (review && review.suggested_status) $form.find('[name="status"]').val(review.suggested_status).trigger('change');
         });
-        $form.closest('.modal').on('shown.bs.modal', check);
+        updateSelectedStatus();
+        $form.closest('.modal').on('show.bs.modal', updateSelectedStatus).on('hidden.bs.modal', function () {
+            clearTimeout(timer);
+            version++;
+            if (request) request.abort();
+            resetTimeSummary();
+        }).on('shown.bs.modal', check);
         if (!$form.closest('.modal').length || $form.closest('.modal').hasClass('show')) check();
         $form.on('submit', function (event) {
             event.preventDefault();

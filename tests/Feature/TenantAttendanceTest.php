@@ -70,6 +70,8 @@ class TenantAttendanceTest extends TestCase
 
         $this->tenantService->switchToTenant($this->tenant);
         $this->employee = Employee::first();
+        // Punch eligibility now checks employment dates; historical clock fixtures need a historical join date.
+        $this->employee->update(['joining_date' => '2026-01-01']);
         $this->tenantService->switchToLandlord();
     }
 
@@ -133,7 +135,7 @@ class TenantAttendanceTest extends TestCase
     public function test_ess_daily_summary_distinguishes_missing_pending_zero_and_legacy_times(): void
     {
         [$record, $user] = $this->dailyBreakFixture();
-        $record->update(['clock_in' => '11:30', 'clock_out' => '12:00', 'worked_minutes' => 0, 'total_hours' => 0, 'break_minutes' => 30, 'overtime_minutes' => 0]);
+        $record->update(['clock_in' => '11:30', 'clock_out' => '12:00', 'clock_in_at_utc' => null, 'clock_out_at_utc' => null, 'worked_minutes' => 0, 'total_hours' => 0, 'break_minutes' => 30, 'overtime_minutes' => 0]);
         Attendance::create(['employee_id' => $user->employee_id, 'date' => '2026-09-08', 'status' => 'present', 'clock_in' => '09:00', 'worked_minutes' => 0, 'total_hours' => 0, 'break_minutes' => 0, 'overtime_minutes' => 0]);
         Attendance::create(['employee_id' => $user->employee_id, 'date' => '2026-09-09', 'status' => 'present', 'clock_in' => '09:00', 'clock_out' => '15:30', 'total_hours' => 6.5]);
         Attendance::create(['employee_id' => $user->employee_id, 'date' => '2026-09-10', 'status' => 'on_leave']);
@@ -162,7 +164,7 @@ class TenantAttendanceTest extends TestCase
     {
         [$record, $user, $admin] = $this->dailyBreakFixture();
         $this->get('http://attcorp.localhost:8000/attendance?date=2026-09-07')->assertOk()
-            ->assertSee('Active Staff')->assertSee('Present Total')->assertDontSee('personalAttendanceSummary')
+            ->assertSee('Active Staff')->assertSee('Excludes late arrivals and half-days')->assertDontSee('Present Total')->assertDontSee('personalAttendanceSummary')
             ->assertViewHas('stats', fn (array $stats) => $stats['total_active'] === 2);
 
         $user->update(['role_id' => Role::where('name', 'Department Lead')->firstOrFail()->id]);
@@ -172,6 +174,60 @@ class TenantAttendanceTest extends TestCase
         $this->get('http://attcorp.localhost:8000/attendance?date=2026-09-07')->assertOk()
             ->assertSee('Active Staff')->assertSee('VisibleSubordinate')->assertDontSee('personalAttendanceSummary')
             ->assertDontSee($admin->name)->assertViewHas('stats', fn (array $stats) => $stats['total_active'] === 2);
+    }
+
+    public function test_daily_status_cards_do_not_count_half_days_or_late_arrivals_as_present(): void
+    {
+        [$record, $user, $admin] = $this->dailyBreakFixture();
+        $employees = collect([$this->employee, $record->employee]);
+        foreach (['Third', 'Fourth'] as $name) {
+            $employees->push(Employee::create([
+                'employee_code' => 'EMP-'.$name, 'first_name' => $name,
+                'email' => strtolower($name).'@attcorp.test', 'joining_date' => '2026-01-01',
+                'employment_type' => 'full_time', 'employment_status' => 'active',
+            ]));
+        }
+
+        // Two half-days plus two missing entries must display four distinct people.
+        foreach ($employees->take(2) as $employee) {
+            Attendance::create(['employee_id' => $employee->id, 'date' => '2026-09-23', 'status' => 'half_day']);
+        }
+        foreach ([
+            '2026-09-24' => ['present', 'late', 'absent', 'on_leave'],
+            '2026-09-25' => ['holiday', 'half_day', 'on_leave', 'absent'],
+        ] as $date => $statuses) {
+            foreach ($employees as $index => $employee) {
+                Attendance::create(['employee_id' => $employee->id, 'date' => $date, 'status' => $statuses[$index]]);
+            }
+        }
+
+        $this->actingAs($admin, 'web');
+        $recordsBefore = Attendance::orderBy('id')->get()->map->getRawOriginal()->all();
+        $auditCount = AuditLog::count();
+        foreach ([
+            '2026-09-23' => ['total-active' => 4, 'present' => 0, 'late' => 0, 'half-day' => 2, 'absent' => 2, 'on-leave' => 0],
+            '2026-09-24' => ['total-active' => 4, 'present' => 1, 'late' => 1, 'half-day' => 0, 'absent' => 1, 'on-leave' => 1],
+            '2026-09-25' => ['total-active' => 4, 'present' => 0, 'late' => 0, 'half-day' => 1, 'absent' => 1, 'on-leave' => 1, 'holiday' => 1],
+        ] as $date => $expected) {
+            $page = $this->get('http://attcorp.localhost:8000/attendance?date='.$date)->assertOk()->assertDontSee('Present Total');
+            $document = new \DOMDocument;
+            @$document->loadHTML($page->getContent());
+            $xpath = new \DOMXPath($document);
+            foreach ($expected as $field => $count) {
+                $this->assertSame((string) $count, trim($xpath->evaluate('string(//*[@id="dailyAttendanceSummary"]//*[@data-summary-field="'.$field.'"])')), $date.' '.$field);
+            }
+            $this->assertSame(4, array_sum($expected) - $expected['total-active']);
+        }
+
+        // Keep the inclusive on-duty statistic for other consumers; only the card changes.
+        $scoped = resolve(AttendanceService::class)->getDailyAttendanceStats('2026-09-23', visibleEmployeeIds: $employees->take(2)->pluck('id')->all());
+        $this->assertSame(2, $scoped['total_active']);
+        $this->assertSame(0, $scoped['present']);
+        $this->assertSame(2, $scoped['half_day']);
+        $this->assertSame(2, $scoped['present_total']);
+        $this->assertSame(0, $scoped['absent']);
+        $this->assertSame($recordsBefore, Attendance::orderBy('id')->get()->map->getRawOriginal()->all());
+        $this->assertSame($auditCount, AuditLog::count());
     }
 
     public function test_monthly_time_breakdown_uses_saved_daily_minutes_after_schedule_changes(): void
@@ -209,7 +265,7 @@ class TenantAttendanceTest extends TestCase
     {
         [$record] = $this->dailyBreakFixture();
         $employeeId = $record->employee_id;
-        $record->update(['clock_in' => '11:30', 'clock_out' => '12:00', 'worked_minutes' => 0, 'total_hours' => 0, 'break_minutes' => 30, 'overtime_minutes' => 0]);
+        $record->update(['clock_in' => '11:30', 'clock_out' => '12:00', 'clock_in_at_utc' => null, 'clock_out_at_utc' => null, 'worked_minutes' => 0, 'total_hours' => 0, 'break_minutes' => 30, 'overtime_minutes' => 0]);
         Attendance::create(['employee_id' => $employeeId, 'date' => '2026-09-08', 'status' => 'present', 'clock_in' => '09:00', 'worked_minutes' => 0, 'total_hours' => 0, 'break_minutes' => 0, 'overtime_minutes' => 0]);
         Attendance::create(['employee_id' => $employeeId, 'date' => '2026-09-09', 'status' => 'present', 'clock_in' => '09:00', 'clock_out' => '10:20', 'total_hours' => 1.33]);
         Attendance::create(['employee_id' => $employeeId, 'date' => '2026-09-10', 'status' => 'on_leave']);
@@ -265,7 +321,7 @@ class TenantAttendanceTest extends TestCase
         $xpath = new \DOMXPath($document);
         $this->assertSame((string) $record->employee_id, $xpath->evaluate('string(//select[@id="manual_employee_id"]/option[@selected]/@value)'));
         $this->assertSame('2026-09-08', $xpath->evaluate('string(//input[@id="manual_date"]/@value)'));
-        $this->assertSame(3, $xpath->query('//nav[@id="attendanceSubmenu"]/a')->length);
+        $this->assertSame(5, $xpath->query('//nav[@id="attendanceSubmenu"]/a')->length);
         $this->assertStringEndsWith('/attendance', $xpath->evaluate('string(//nav[@id="attendanceSubmenu"]/a[@aria-current="page"]/@href)'));
         $this->get('http://attcorp.localhost:8000/attendance?employee_id=999999&log=1')->assertNotFound();
         $this->get('http://attcorp.localhost:8000/attendance/manual?date=2026-09-08')
@@ -568,6 +624,8 @@ class TenantAttendanceTest extends TestCase
      */
     public function test_employee_can_clock_in_and_clock_out(): void
     {
+        // Keep this same-day punch test independent of the real clock crossing local midnight.
+        $this->travelTo(Carbon::parse('2026-09-07 09:00:00', 'Asia/Dubai'));
         $this->post('http://attcorp.localhost:8000/login', [
             'email' => 'admin@attcorp.test',
             'password' => 'Password@123',

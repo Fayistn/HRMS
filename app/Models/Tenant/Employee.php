@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models\Tenant;
 
+use App\Services\TenantService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -165,6 +166,14 @@ class Employee extends Model
     /**
      * Get today's attendance record for this employee.
      */
+    public function getCurrentShiftAttendanceAttribute(): ?Attendance
+    {
+        $zone = resolve(TenantService::class)->getTenant()?->timezone ?: config('app.timezone');
+
+        return $this->attendances()->whereNotNull('clock_in')->whereNull('clock_out')->orderBy('date')->first()
+            ?? $this->attendances()->forDate(now($zone))->first();
+    }
+
     public function getTodayAttendanceAttribute(): ?Attendance
     {
         return $this->attendances()->forDate(now())->first();

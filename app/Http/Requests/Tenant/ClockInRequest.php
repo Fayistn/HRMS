@@ -24,6 +24,11 @@ class ClockInRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'challenge' => ['nullable', 'string', 'size:64'],
+            'latitude' => ['nullable', 'numeric', 'between:-90,90'],
+            'longitude' => ['nullable', 'numeric', 'between:-180,180'],
+            'accuracy' => ['nullable', 'numeric', 'min:0'],
+            'captured_at' => ['nullable', 'numeric'],
             'notes' => ['nullable', 'string', 'max:255'],
             'location' => ['nullable', 'string', 'max:100'],
         ];

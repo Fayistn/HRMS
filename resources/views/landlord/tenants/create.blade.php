@@ -111,7 +111,7 @@
                 <select id="plan_price_id" name="plan_price_id" class="form-select @error('plan_price_id') is-invalid @enderror" required>
                     @foreach($selectedCountry?->planPrices ?? [] as $planPrice)
                         <option value="{{ $planPrice->id }}" @selected($selectedPlanPriceId === $planPrice->id)>
-                            {{ $planPrice->plan?->name }} — {{ $planPrice->currency }} {{ number_format((float) $planPrice->per_user_monthly, 2) }}/user/month
+                            {{ $planPrice->plan?->name }} — {{ $planPrice->currency }} {{ number_format((float) $planPrice->per_user_monthly, \App\Services\Landlord\BillingMoney::decimals($planPrice->currency)) }}/user/month
                         </option>
                     @endforeach
                 </select>
@@ -124,7 +124,7 @@
             <div class="col-md-6">
                 <label for="allocated_users" class="form-label fw-semibold">Allocated users</label>
                 <input id="allocated_users" name="allocated_users" type="number" min="1" max="100000" step="1" value="{{ old('allocated_users', 1) }}" class="form-control @error('allocated_users') is-invalid @enderror" required>
-                <div class="form-text">Ask the company how many active employees need the application. Include the Company Admin.</div>
+                <div class="form-text">Count active/on-leave employee records and active administration logins. An employee and linked login use one licence.</div>
                 @error('allocated_users')<div class="invalid-feedback">{{ $message }}</div>@enderror
             </div>
         </div>
@@ -301,7 +301,7 @@
         }
 
         function money(currency, amount) {
-            return `${currency} ${Number(amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            return `${currency} ${Number(amount).toLocaleString(undefined, { minimumFractionDigits: currency === 'BHD' ? 3 : 2, maximumFractionDigits: currency === 'BHD' ? 3 : 2 })}`;
         }
 
         function selectedCountry() {

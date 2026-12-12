@@ -1,3 +1,7 @@
+## Verified ESS attendance — 17 October 2026
+
+Companies may enable office location, office public network, or both-required verification after an admin office test. Dated admin-only remote/field arrangements support authorised offsite work. Restricted clock-in/out checks are enforced server-side, with immutable policy snapshots for checkout of open sessions. Failed punches create no attendance; employee Attendance Corrections need HR review and cannot be self-approved. Pending requests block payroll approval; approved changes use shared attendance/OT calculations and stale existing drafts without changing published payroll. Legacy workspaces stay explicitly unrestricted until configured. See [Verified attendance rules and rollout](VERIFIED_ATTENDANCE.md).
+
 ## V1 rules — 18 September 2026
 
 [V1 operating rules](V1.md) supersede older payroll descriptions below. Payroll supports India/INR salary preparation with reviewed manual statutory inputs, dated revisions, integer-paise calculations, draft review, immutable approved batches, published payslips and separately recorded payment. Cross-year leave and opening balances are supported. Gulf-specific calculations and statutory filing are excluded.
@@ -5,6 +9,10 @@
 For India workspaces, employee screens hide Gulf-specific identification and visa fields. Passport and general government-ID documents remain available. The data model retains country-specific fields so a later Gulf version can expose them through its own reviewed workflow.
 
 # Modules & Business Logic Specifications
+
+## Plan availability — 18 October 2026
+
+Super Admin can disable a plan for new subscriptions and switches into that plan. Existing subscribers keep saved access, rates, licences, renewal/addition/reduction workflows and already-paid future periods. Availability uses `plans.is_active` and does not suspend companies or modify historical records. New assignments and unpaid target-plan payments are rechecked server-side under a plan lock. See [Plan availability](PLAN_AVAILABILITY.md).
 
 ## 1. Super Admin Platform Module (Landlord)
 
@@ -60,6 +68,7 @@ Every request to a tenant domain passes through `VerifyTenantSubscription` middl
 * Department Heads can be assigned to oversee team leaves and attendance approvals.
 
 ### Module 3: Attendance & Time Tracking
+* **Daily status totals (13 October 2026)**: The Present card counts only saved `present` records. Late Arrivals and Half Day are separate status groups, so an employee appears in only one of these cards. The internal `present_total` remains the inclusive on-duty count for other consumers; it is no longer displayed as Present Total. Absent includes explicitly marked absences and missing records, without creating attendance or payroll deductions. Recorded `holiday` entries appear in a separate summary note when present. Counts retain existing active-employee, team, branch and department scopes. ESS retains its own personal summary. For four staff with two half-days and two missing records, the cards show Present 0, Half Day 2 and Absent 2.
 * **Daily Web Clock-in / Clock-out**:
   - Records precise timestamp, IP address, and optional browser geolocation.
   - Prevents duplicate clock-ins on the same calendar day.
@@ -88,6 +97,13 @@ Employees can optionally request a smaller daily break with a reason, including 
 * **Approval / Rejection Action**:
   - Approving decrements `available_balance` and increments `used_days`.
   - Rejecting returns the reserved days back to the employee's balance with mandatory admin remarks.
+* **Supporting documents (13 October 2026)**:
+  - Application attachments are optional for every leave type. The existing `leave_types.requires_proof` flag now requests an advisory reminder, rather than blocking approval.
+  - Company settings shows **Optional (no reminder)** or **Recommended (show reminder)**. Existing flags and documents are preserved; there is no schema migration.
+  - A recommended type without a selected file shows a warning in the application form. Missing files also show **Document recommended** in pending request/approval lists. HR's existing approval modal warns and labels its action **Approve without document**. A document is not required to submit or approve.
+  - Uploading an actual attachment still validates its type/size and private storage permissions. The separate Attach Document action still requires selecting a file, because that action explicitly uploads one.
+  - Authorization, pending-state checks, balances, overlap/finalized-attendance checks and approved/paid payroll locks remain unchanged. Approving a document-free leave follows the same attendance and ledger transaction as any approved leave.
+  - Isolated verification passed 12 tests / 77 assertions across TenantLeaveTest, TenantPrivacyAuthorizationTest and selected V1PayrollTest cases for unpaid leave, closed periods and working-day counting. Browser checks verified the missing-document HR warning, optional file input, selected-type reminder visibility and phone layout. No live leave request was submitted or approved during verification.
 
 ### Module 5: Payroll & Compensation (Multi-Country Ready)
 * **Salary Structure Components**:
@@ -159,7 +175,7 @@ Employee portal password update (2026-09-20): creation, employee editing and adm
 ### Monthly attendance time breakdown (10 October 2026)
 Each recorded day in the monthly matrix shows net working time, the saved daily unpaid break and overtime. Overtime is already included in working time; it is not added twice. These are read-only projections of recorded minutes, never recalculations using a later schedule. Completed zero-minute entries display 0m; missing values display a dash. Incomplete punches have no completed duration. Legacy records with total_hours but no worked_minutes use rounded total_hours × 60 for display only. No attendance or payroll records are changed by opening the sheet.
 
-One shared detail popup shows employee, date, status, clock times in 24-hour format, elapsed time, deducted break, net working time and included overtime. It uses only the same permission-scoped matrix records: employees see their own records, permitted team viewers see their team, and administrators retain their existing access. No new endpoint, permission or migration is introduced. Daily logging and monthly totals retain their existing behavior.
+One shared detail popup shows employee, date, status, clock times in the company time format, elapsed time, deducted break, net working time and included overtime. It uses only the same permission-scoped matrix records: employees see their own records, permitted team viewers see their team, and administrators retain their existing access. No new endpoint, permission or migration is introduced. Daily logging and monthly totals retain their existing behavior.
 
 ### One-time payroll adjustment maintenance (10 October 2026)
 Payroll review lists its saved one-time extra earnings and deductions with employee, amount and reason/reference period. Users who can view company payroll may read this list. Users with process_payroll may add, edit or remove adjustments only while the batch is Draft. Edit and removal routes bind the adjustment under its parent payroll in the current tenant database. Employees and users without processing permission cannot mutate adjustments, and employees cannot access the company payroll review page.
@@ -195,4 +211,29 @@ Add New Employee no longer collects a last working date or offers Resigned/Termi
 
 ### Overtime pay and working-day deductions (10 October 2026)
 
+Same-date salary events (11 October 2026): the existing salary modal accepts multiple saves for the same effective date. Every save preserves a complete package in history; the latest revision ID wins when effective dates match. Date precedence, current/future displays, OT reviews and payroll all use the same ordering. Existing closed-period, audit, tenant/session and stale-draft safeguards remain active. See SAME_DATE_SALARY_CHANGES.md.
+
 Effective-dated fixed hourly OT rates are configured in Employee Salary & Benefits. Daily eligible OT is net work above the schedule threshold on working days, and all net work on holidays/days off. HR confirms payable minutes before payroll approval, with reasons for reductions. The calculator adds separate overtime earnings using integer money and aggregate rounding. Absent/Half Day attendance deducts only on working days; approved unpaid leave retains its policy. Prior published calculation snapshots retain their original rules and totals. Shared calendar resolution, stale confirmations, approval fingerprint checks, tenant authorization and finalized-period locks protect payroll. See OVERTIME_PAY.md for setup, APIs, formulas and migration compatibility.
+
+Automatic percentage OT (11 October 2026): A new dated salary revision can choose fixed hourly pay or a positive percentage of basic hourly pay. Percentage mode stores its percentage and calendar/schedule rule. For each attendance date, derive the hourly rate from that date's basic salary / (calendar days in its payroll month × applicable standard daily working minutes / 60) × percentage. Apply the percentage before rounding the configured hourly rate. Missing or invalid schedules block percentage setup and confirmation. Schedule or salary changes invalidate affected reviews and stale drafts; published snapshots remain unchanged. Legacy percentage revisions retain their saved explicit basis and fixed rate until HR creates a new revision. The manual monthly-hours field has been removed. Existing HR confirmation, approval fingerprints and aggregate pay rounding remain in force. See OVERTIME_PERCENTAGE.md.
+# Continuous sessions across midnight (11 October 2026)
+
+Attendance now supports a planned night shift or a daytime shift extended into the following date. Manual logging requires an explicit next-day clock-out date; ESS closes the employee's one open session regardless of its starting date. UTC instants and the captured time zone determine elapsed minutes, with the recorded unpaid break deducted once. The starting date determines day classification, salary/OT rate, employment eligibility and payroll month. Payable OT still requires HR confirmation. Overlapping entries, ambiguous open sessions and elapsed durations above 24 hours are rejected. Sessions over 16 elapsed hours require HR's exception and reason. Approved/paid periods and both endpoint dates are protected. Saved payroll explanations retain dates and timestamps without reading current attendance. See [OVERNIGHT_ATTENDANCE.md](OVERNIGHT_ATTENDANCE.md) for examples and limits.
+
+
+### Company time format (11 October 2026)
+
+A database-backed 12/24-hour preference applies across tenant and ESS clock entry/displays. Default: 12-hour AM/PM. This is presentation only: saved attendance dates, UTC instants, durations, break/OT calculations, salary snapshots, policy review and payroll fingerprints are unchanged. The display update requires manage_settings and is independently audited. See COMPANY_TIME_FORMAT.md.
+
+
+### Draft attendance completeness (11 October 2026)
+
+Missing working-day attendance or approved leave does not automatically create an absence deduction. A generated draft can therefore retain provisional earnings; it cannot be approved or published while completeness issues remain. Batch review and printable drafts show **Attendance pending**; individual saved breakdowns group those dates in a separate **Unmarked attendance** card, outside the unpaid-day calculation. Authorized attendance managers can open the existing date/employee-prefilled manual form for draft slips. Published and read-only views have no editing actions. HR resolves the records, recalculates and reviews before approval. Snapshot-derived counts and dates never fetch current attendance and legacy unavailable data is not invented. Existing server-side checks, OT confirmation, deduction rules and ESS publication restrictions are unchanged. See SALARY_BREAKDOWN.md.
+
+## Subscription billing and non-employee administration
+
+Subscription & Billing implements per-user, inclusive-price monthly/yearly purchases for India (INR) and Bahrain (BHD). Manual QR/bank submissions require Super Admin verification; test approvals never grant entitlements. Real payment readiness is country-specific and off until price, receiving, tax and pilot setup are reviewed. Shared usage counts active/on-leave employees plus active otherwise-uncounted logins. Company settings hosts named Administration accounts without fabricated employees; operational approvals use the authenticated user and protect the last active Company Admin. Existing company agreements/modules remain grandfathered until reviewed migration/change. Paid grace is seven days; trial grace is not automatic. See SUBSCRIPTION_BILLING.md for calculations, locks, schedules and operating rules.
+
+## Configurable plan features (18 October 2026)
+
+Super Admin manages nine supported module options from each plan card. Catalogue edits apply to new agreements without rewriting existing subscriptions or billing history. Saved agreements and normal role permissions jointly determine module access. See [Plan features](PLAN_FEATURES.md).

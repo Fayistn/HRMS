@@ -6,8 +6,8 @@
     }
     $summaryFields = [
         'status' => ['Status', $personalAttendance?->status_label ?? 'No record'],
-        'clock-in' => ['Clock in', $personalAttendance?->clock_in ? \Carbon\Carbon::parse($personalAttendance->clock_in)->format('h:i A') : '—'],
-        'clock-out' => ['Clock out', $personalAttendance?->clock_out ? \Carbon\Carbon::parse($personalAttendance->clock_out)->format('h:i A') : '—'],
+        'clock-in' => ['Clock in', $personalAttendance?->clock_in ? \Carbon\Carbon::parse($personalAttendance->clock_in)->format(\App\Support\CompanyTime::pattern()) : '—'],
+        'clock-out' => ['Clock out', $personalAttendance?->clock_out ? \Carbon\Carbon::parse($personalAttendance->clock_out)->format(\App\Support\CompanyTime::pattern()).($personalAttendance->clock_out_date && !$personalAttendance->clock_out_date->isSameDay($personalAttendance->date) ? ' · '.$personalAttendance->clock_out_date->format('d M') : '') : '—'],
         'working' => ['Working time', \App\Support\DurationFormatter::compact($workingMinutes)],
         'break' => ['Unpaid break', \App\Support\DurationFormatter::compact($hasCompletedTimes ? $personalAttendance->break_minutes : null)],
         'overtime' => ['Overtime', \App\Support\DurationFormatter::compact($hasCompletedTimes ? $personalAttendance->overtime_minutes : null)],
@@ -32,6 +32,9 @@
             </div>
         @endforeach
     </dl>
+    @if($personalAttendance)
+        <a class="btn btn-sm btn-outline-secondary mt-3" href="{{ route('tenant.attendance.verification', $personalAttendance) }}"><i class="bi bi-shield-check me-1"></i>Verification details</a>
+    @endif
     @if($hasCompletedTimes)
         <p class="small text-muted mt-3 mb-0">Working time excludes the unpaid break and includes overtime.</p>
     @elseif($personalAttendance?->clock_in && ! $personalAttendance?->clock_out)

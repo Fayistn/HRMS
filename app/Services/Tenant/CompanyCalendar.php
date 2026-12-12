@@ -55,7 +55,7 @@ class CompanyCalendar
 
         return ['is_working_day' => $working, 'day_type' => $holiday ? 'Company holiday' : ($working ? 'Working day' : 'Scheduled day off'),
             'schedule_id' => $schedule?->id, 'overtime_after_minutes' => $schedule?->overtime_after_minutes,
-            'schedule_rules' => $schedule?->only(['shift_start', 'shift_end', 'working_days', 'grace_minutes', 'unpaid_break_minutes', 'standard_day_minutes', 'half_day_minutes', 'overtime_after_minutes', 'timezone']),
+            'schedule_rules' => $schedule ? [...($schedule->ends_next_day ? ['ends_next_day' => true] : []), ...$schedule->only(['shift_start', 'shift_end', 'working_days', 'grace_minutes', 'unpaid_break_minutes', 'standard_day_minutes', 'half_day_minutes', 'overtime_after_minutes', 'timezone'])] : null,
             'timezone' => $schedule?->timezone ?: ($tenant?->timezone ?: config('app.timezone'))];
     }
 

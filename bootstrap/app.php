@@ -18,6 +18,8 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Only explicitly configured ingress proxies may supply the client IP.
+        $middleware->replace(\Illuminate\Http\Middleware\TrustProxies::class, \App\Http\Middleware\TrustAttendanceProxies::class);
         // Resolve the workspace before authentication or model binding reads tenant data.
         $middleware->prependToPriorityList(AuthenticatesRequests::class, IdentifyTenant::class);
         $middleware->alias([

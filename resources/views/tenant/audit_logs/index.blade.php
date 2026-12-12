@@ -58,7 +58,7 @@
                 @forelse($logs as $log)
                 <tr>
                     <td>
-                        <span class="fw-semibold text-dark d-block">{{ $log->created_at?->format('d M Y, h:i:s A') }}</span>
+                        <span class="fw-semibold text-dark d-block">{{ $log->created_at?->format('d M Y, '.\App\Support\CompanyTime::pattern(true)) }}</span>
                         <small class="text-muted">{{ $log->created_at?->diffForHumans() }}</small>
                     </td>
                     <td>
@@ -95,7 +95,7 @@
                                 data-bs-toggle="modal"
                                 data-bs-target="#diffModal"
                                 data-action="{{ $log->action }}"
-                                data-timestamp="{{ $log->created_at?->format('d M Y, h:i:s A') }}"
+                                data-timestamp="{{ $log->created_at?->format('d M Y, '.\App\Support\CompanyTime::pattern(true)) }}"
                                 data-actor="{{ $log->user?->name ?? 'System' }}"
                                 data-old-values='@json($log->old_values)'
                                 data-new-values='@json($log->new_values)'>

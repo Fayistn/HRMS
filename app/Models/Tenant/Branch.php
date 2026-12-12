@@ -24,6 +24,7 @@ class Branch extends Model
      * @var array<int, string>
      */
     protected $fillable = [
+        'attendance_verification',
         'name',
         'code',
         'country',
@@ -40,6 +41,7 @@ class Branch extends Model
      * @var array<string, string>
      */
     protected $casts = [
+        'attendance_verification' => 'array',
         'is_active' => 'boolean',
     ];
 

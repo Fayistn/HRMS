@@ -139,6 +139,7 @@ class AttendanceBreakService
     private function snapshot(Attendance $attendance): array
     {
         return [
+            ...AttendanceInterval::snapshot($attendance),
             'attendance_id' => $attendance->id,
             'employee_id' => $attendance->employee_id,
             'date' => $attendance->date->toDateString(),

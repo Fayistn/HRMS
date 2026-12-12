@@ -1,0 +1,24 @@
+@extends('landlord.layouts.app')
+@section('title', 'Country payment settings')
+@section('content')
+<div class="d-flex flex-wrap justify-content-between gap-3 mb-4"><div><h2>Country payment settings</h2><p class="text-secondary">India and Bahrain · manual payment verification · automatic renewal off.</p></div><a href="{{ route('landlord.billing.index') }}" class="btn btn-outline-secondary align-self-start">Payment verification</a></div>
+<div class="alert alert-info">Prices, tax details and the refund policy can be decided later. Keep real payments closed until country setup and a controlled pilot are complete. Missing tax settings do not mean zero tax.</div>
+@foreach($countries as $country)
+@php($setting = $settings[$country->id] ?? null)
+<div class="card p-4 mb-4"><div class="d-flex justify-content-between gap-3 mb-3"><h4>{{ $country->name }} · {{ $country->currency_code }}</h4><span class="badge align-self-start {{ $setting?->live_enabled ? 'bg-success' : 'bg-secondary' }}">{{ $setting?->live_enabled ? 'Real payments open' : 'Test workflow only' }}</span></div>
+<form method="POST" enctype="multipart/form-data" action="{{ route('landlord.billing.settings.update', $country) }}">@csrf @method('PUT')
+    <h5>Bank transfer</h5><div class="row g-3 mb-4">
+        @foreach(['beneficiary' => 'Beneficiary name', 'bank' => 'Bank name', 'account' => $country->code === 'BH' ? 'IBAN / account number' : 'Account number', 'routing' => $country->code === 'BH' ? 'SWIFT / routing details' : 'IFSC / routing details'] as $key => $label)
+        <div class="col-md-6"><label for="{{ $key }}-{{ $country->id }}" class="form-label">{{ $label }}</label><input id="{{ $key }}-{{ $country->id }}" name="{{ $key }}" class="form-control" maxlength="200" value="{{ $setting?->bank_details[$key] ?? '' }}"></div>@endforeach
+    </div><h5>QR payment</h5><div class="row g-3 mb-4"><div class="col-md-5"><label class="form-label" for="qr-{{ $country->id }}">Receiving QR image</label><input class="form-control" name="qr" id="qr-{{ $country->id }}" type="file" accept=".jpg,.jpeg,.png"><small class="text-secondary">A genuine receiving QR for this currency. JPEG or PNG, up to 5 MB.</small>@if($setting?->qr_path)<div class="mt-2"><a href="{{ route('landlord.billing.settings.qr', $country) }}">View current QR</a></div>@endif</div><div class="col-md-7"><label class="form-label" for="qr-instructions-{{ $country->id }}">Payment instructions</label><textarea class="form-control" name="qr_instructions" id="qr-instructions-{{ $country->id }}" rows="2" maxlength="1000">{{ $setting?->qr_instructions }}</textarea></div></div>
+    <details class="mb-4"><summary class="mb-3">Tax setup — configure when ready</summary><div class="row g-3">
+        @foreach(['seller_name' => 'Seller legal name', 'tax_registration' => 'Tax registration / reference', 'tax_name' => 'Tax name'] as $key => $label)<div class="col-md-4"><label class="form-label" for="{{ $key }}-{{ $country->id }}">{{ $label }}</label><input class="form-control" id="{{ $key }}-{{ $country->id }}" name="{{ $key }}" value="{{ $setting?->tax_profile[$key === 'tax_name' ? 'name' : ($key === 'tax_registration' ? 'registration' : $key)] ?? '' }}"></div>@endforeach
+        <div class="col-md-4"><label class="form-label" for="tax-rate-{{ $country->id }}">Included tax rate (%)</label><input class="form-control" name="tax_rate" id="tax-rate-{{ $country->id }}" type="number" step="0.01" min="0" max="100" value="{{ isset($setting?->tax_profile['rate_basis_points']) ? number_format($setting->tax_profile['rate_basis_points'] / 100, 2, '.', '') : '' }}"><small class="text-secondary">Leave blank when not configured. An explicit zero requires an applicable reviewed tax treatment.</small></div>
+    </div></details>
+    <div class="border-top pt-3"><label class="form-check mb-2"><input class="form-check-input" name="prices_confirmed" type="checkbox" value="1" @checked($setting?->prices_confirmed)><span class="form-check-label">Country prices have been reviewed. <a href="{{ route('landlord.plans.index', ['country' => $country->id]) }}">Review prices</a></span></label>
+    <label class="form-check mb-2"><input class="form-check-input" name="pilot_confirmed" type="checkbox" value="1"><span class="form-check-label">I completed a controlled payment-and-review pilot with these receiving and tax details.</span></label><small class="d-block text-secondary mb-3">Last pilot confirmation: {{ $setting?->pilot_verified_at?->format('d M Y H:i') ?? 'Not completed' }}. Changing receiving or tax details requires a new pilot.</small>
+    <label class="form-check form-switch mb-3"><input class="form-check-input" name="live_enabled" type="checkbox" value="1" @checked($setting?->live_enabled)><span class="form-check-label">Open real payments for {{ $country->name }}</span></label>
+    <button class="btn btn-primary">Save country settings</button></div>
+</form></div>
+@endforeach
+@endsection

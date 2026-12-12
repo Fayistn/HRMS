@@ -6,6 +6,7 @@ namespace App\Services\Tenant;
 
 use App\Models\Tenant\SalarySlip;
 use App\Support\DurationFormatter;
+use App\Support\PayrollAttendanceSummary;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
 
@@ -52,10 +53,13 @@ final class SalaryBreakdownService
             'other_deductions' => $attendanceDeduction === null ? null : Money::decimal($totalDeductions - $attendanceDeduction),
             'earnings' => $this->lines($earnings, true), 'deduction_lines' => $this->lines($deductions ?: ['deductions_detail_unavailable' => $slip->total_deductions], false),
             'adjustments' => $snapshot['adjustments'] ?? [], 'has_details' => $hasDetails,
+            'pending_days' => PayrollAttendanceSummary::pendingDays($slip->calculation_snapshot),
+            'unmarked_days' => [],
             'days' => [], 'rate_groups' => [], 'rate_periods' => [], 'proration' => [], 'warnings' => [],
             'has_ot_details' => $hasDetails && isset($policy['overtime']) && collect($snapshot['daily_inputs'])->every(fn ($input) => array_key_exists('overtime', $input)),
-            'ot_groups' => [], 'ot_minutes' => 0, 'ot_pay' => $earnings['overtime_pay'] ?? null,
+            'ot_groups' => [], 'ot_minutes' => 0, 'ot_pay' => $earnings['overtime_pay'] ?? null, 'ot_review_days' => 0,
             'working_day_deductions' => ($policy['attendance_deductions'] ?? null) === 'working_days_only',
+            'daily_basic_total' => null, 'daily_salary_summary' => null,
         ];
         if (! $hasDetails) {
             return $result;
@@ -65,6 +69,7 @@ final class SalaryBreakdownService
         $divisor = $policy['unpaid_divisor'] === 'fixed_30' ? 30 : $calendarDays;
         $inputs = collect($snapshot['daily_inputs'])->keyBy('date');
         $fullDays = $halfDays = $missingDays = $lossNumerator = 0;
+        $basicSalaryNumerator = $basicLossNumerator = 0;
         $groups = [];
         $otGroups = [];
         $otNumerator = 0;
@@ -74,7 +79,9 @@ final class SalaryBreakdownService
             $input = $inputs->get($day);
             $row = ['date' => $day, 'label' => $date->format('d M · D'), 'day_type' => '—', 'attendance' => '—',
                 'clock_in' => '—', 'clock_out' => '—', 'working' => '—', 'break' => '—', 'overtime' => '—',
-                'effect' => 'Not included in the saved calculation', 'review' => false, 'paid_ot' => '—', 'ot_rate' => null];
+                'effect' => 'Not included in the saved calculation', 'review' => false, 'paid_ot' => '—', 'ot_rate' => null,
+                'basic_earning' => null, 'basic_monthly' => null, 'daily_basic_deduction' => null, 'daily_attendance_deduction' => null,
+                'unpaid_units' => null, 'ot_earning' => null, 'ot_review' => false];
             if (! $input) {
                 $result['days'][] = $row;
 
@@ -85,7 +92,7 @@ final class SalaryBreakdownService
             $units = (int) $input['unpaid_half_days'];
             $fullDays += $units === 2 ? 1 : 0;
             $halfDays += $units === 1 ? 1 : 0;
-            $missing = ($input['is_working_day'] ?? false) && ! $attendance && ! $hasLeave;
+            $missing = PayrollAttendanceSummary::isPending($input);
             $missingDays += $missing ? 1 : 0;
             $row['day_type'] = in_array($day, $policy['holidays'] ?? [], true) ? 'Company holiday'
                 : (isset($input['is_working_day']) ? ($input['is_working_day'] ? 'Working day' : 'Non-working day') : '—');
@@ -99,19 +106,29 @@ final class SalaryBreakdownService
             $completed = ! empty($attendance['clock_in']) && ! empty($attendance['clock_out']);
             $row['clock_in'] = empty($attendance['clock_in']) ? '—' : Carbon::parse($attendance['clock_in'])->format('H:i');
             $row['clock_out'] = empty($attendance['clock_out']) ? '—' : Carbon::parse($attendance['clock_out'])->format('H:i');
+            if (! empty($attendance['clock_out_date']) && $attendance['clock_out_date'] !== $day) {
+                $row['clock_out'] .= ' · '.Carbon::parse($attendance['clock_out_date'])->format('d M');
+            }
             foreach (['working' => 'worked_minutes', 'break' => 'break_minutes', 'overtime' => 'overtime_minutes'] as $display => $field) {
                 $row[$display] = DurationFormatter::compact($completed ? ($attendance[$field] ?? null) : null);
             }
             $ot = $input['overtime'] ?? null;
+            if ($result['has_ot_details']) {
+                $row['ot_earning'] = Money::decimal(Money::divide(Money::minor($ot['hourly_rate'] ?? '0') * (int) ($ot['payable_minutes'] ?? 0), 60));
+                $row['ot_review'] = (bool) ($ot['needs_review'] ?? false);
+            }
             if ($ot) {
                 $row['overtime'] = DurationFormatter::compact($completed ? $ot['eligible_minutes'] : null);
                 $row['paid_ot'] = DurationFormatter::compact($ot['payable_minutes']);
                 $row['ot_rate'] = $ot['hourly_rate'];
                 if ($ot['payable_minutes'] > 0) {
                     $rate = $ot['hourly_rate'];
-                    $otGroups[$rate] ??= ['rate' => $rate, 'minutes' => 0, 'dates' => []];
-                    $otGroups[$rate]['minutes'] += $ot['payable_minutes'];
-                    $otGroups[$rate]['dates'][] = $day;
+                    $details = $ot['context']['salary']['policy'] ?? [];
+                    $details = ($details['rate_method'] ?? 'fixed') === 'percentage' ? $details : [];
+                    $groupKey = $rate.'|'.json_encode($details, JSON_THROW_ON_ERROR);
+                    $otGroups[$groupKey] ??= ['rate' => $rate, 'rate_details' => $details, 'minutes' => 0, 'dates' => []];
+                    $otGroups[$groupKey]['minutes'] += $ot['payable_minutes'];
+                    $otGroups[$groupKey]['dates'][] = $day;
                     $result['ot_minutes'] += $ot['payable_minutes'];
                     $otNumerator += Money::minor($rate) * $ot['payable_minutes'];
                 }
@@ -127,17 +144,36 @@ final class SalaryBreakdownService
                 2 => '1 unpaid day', 1 => 'Half an unpaid day', default => 'No attendance deduction'
             };
             if ($missing) {
-                $row['effect'] = 'Missing attendance — requires review';
+                $row['attendance'] = 'Unmarked';
+                $row['effect'] = 'Unmarked attendance — requires review';
             }
             if ($ot && $ot['needs_review']) {
+                $result['ot_review_days']++;
                 $row['review'] = true;
                 $row['effect'] .= ' · OT requires review';
             } elseif (($ot['payable_minutes'] ?? 0) > 0) {
                 $row['effect'] .= ' · Confirmed OT earns extra pay';
             }
-            $result['days'][] = $row;
-
             $components = $input['components'];
+            $regularMinor = array_sum(array_map(fn (string $key): int => Money::minor($components[$key]), SalaryHistoryService::EARNINGS));
+            $basicMinor = Money::minor($components['basic_salary']);
+            $basis = $policy['unpaid_basis'] === 'gross' ? $regularMinor : $basicMinor;
+            // Explain only basic salary in the daily cell; allowances remain a monthly contribution.
+            // Both saved deduction bases include basic. Combine fractions before display rounding.
+            $basicNumerator = $basicMinor * 2 * $divisor - $basicMinor * $units * $calendarDays;
+            $dailyBasicMinor = Money::divide(abs($basicNumerator), $calendarDays * 2 * $divisor);
+            $row['basic_earning'] = Money::decimal($basicNumerator < 0 ? -$dailyBasicMinor : $dailyBasicMinor);
+            $row['basic_monthly'] = Money::decimal($basicMinor);
+            $row['daily_basic_deduction'] = Money::decimal(Money::divide($basicMinor * $units, 2 * $divisor));
+            $row['daily_attendance_deduction'] = Money::decimal(Money::divide($basis * $units, 2 * $divisor));
+            $basicSalaryNumerator += $basicMinor;
+            $basicLossNumerator += $basicMinor * $units;
+            $row['unpaid_units'] = $units;
+            $result['days'][] = $row;
+            if ($missing) {
+                $result['unmarked_days'][] = $row;
+            }
+
             $periodIndex = count($result['rate_periods']) - 1;
             $previousPeriod = $result['rate_periods'][$periodIndex] ?? null;
             if ($previousPeriod && $previousPeriod['components'] === $components
@@ -150,9 +186,6 @@ final class SalaryBreakdownService
                     'allowances' => Money::decimal(array_sum(array_map(fn (string $key): int => Money::minor($components[$key]), array_slice(SalaryHistoryService::EARNINGS, 1)))),
                     'deductions' => Money::decimal(array_sum(array_map(fn (string $key): int => Money::minor($components[$key]), SalaryHistoryService::DEDUCTIONS)))];
             }
-            $basis = $policy['unpaid_basis'] === 'gross'
-                ? array_sum(array_map(fn (string $key): int => Money::minor($components[$key]), SalaryHistoryService::EARNINGS))
-                : Money::minor($components['basic_salary']);
             $lossNumerator += $basis * $units;
             $key = (string) $basis;
             $groups[$key] ??= ['basis' => Money::decimal($basis), 'dates' => [], 'units' => 0];
@@ -211,6 +244,35 @@ final class SalaryBreakdownService
         $deductionSum = array_sum(array_map(fn (array $line): int => Money::minor($line['amount']), $result['deduction_lines']));
         if ($earningSum !== $gross || $deductionSum !== $totalDeductions || $gross - $totalDeductions !== Money::minor($slip->net_salary)) {
             $result['warnings'][] = 'Saved earnings, deductions and net payable do not reconcile. Review this payroll; saved amounts have not been changed.';
+        }
+
+        // Attribute the saved absence loss without changing pay or distributing one-time adjustments.
+        // Keep the aggregate-rounded loss authoritative; its remainder belongs to allowances in gross mode.
+        $canExplainBasic = $attendanceDeduction !== null
+            && array_diff(SalaryHistoryService::EARNINGS, array_keys($earnings)) === []
+            && $inputs->count() === $result['included_days']
+            && Money::divide($basicSalaryNumerator, $calendarDays) === Money::minor($earnings['basic_salary'])
+            && Money::divide($lossNumerator, 2 * $divisor) === $attendanceDeduction;
+        if ($canExplainBasic) {
+            $basicLoss = Money::divide($basicLossNumerator, 2 * $divisor);
+            $earnedBasic = Money::minor($earnings['basic_salary']) - $basicLoss;
+            $allowances = array_sum(array_map(fn (string $key): int => Money::minor($earnings[$key]), array_slice(SalaryHistoryService::EARNINGS, 1)));
+            $allowanceLoss = $attendanceDeduction - $basicLoss;
+            $earnedAllowances = $allowances - $allowanceLoss;
+            $extraEarnings = $earnings['period_adjustment'] ?? null;
+            $otPay = $result['ot_pay'];
+            $canReconcileNet = $extraEarnings !== null && $otPay !== null
+                && $earnedBasic + $earnedAllowances + Money::minor($otPay) + Money::minor($extraEarnings) === $gross - $attendanceDeduction
+                && $gross - $totalDeductions === Money::minor($slip->net_salary)
+                && $deductionSum === $totalDeductions;
+            $result['daily_basic_total'] = Money::decimal($earnedBasic);
+            $result['daily_salary_summary'] = [
+                'basic_deduction' => Money::decimal($basicLoss),
+                'monthly_allowances' => Money::decimal($allowances),
+                'allowance_deduction' => Money::decimal($allowanceLoss),
+                'earned_allowances' => Money::decimal($earnedAllowances),
+                'extra_earnings' => $extraEarnings, 'can_reconcile_net' => $canReconcileNet,
+            ];
         }
 
         $result['warnings'] = array_values(array_unique($result['warnings']));

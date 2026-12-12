@@ -9,6 +9,7 @@ use App\Models\Tenant\Employee;
 use App\Models\Tenant\LeaveBalance;
 use App\Models\Tenant\LeaveRequest;
 use App\Models\Tenant\LeaveType;
+use App\Models\Tenant\User;
 use App\Services\TenantService;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
@@ -144,7 +145,7 @@ class LeaveService
     /**
      * Approve a pending leave request and synchronize attendance.
      */
-    public function approveLeave(LeaveRequest $leaveRequest, Employee $approver, ?string $remarks = null): LeaveRequest
+    public function approveLeave(LeaveRequest $leaveRequest, Employee|User $approver, ?string $remarks = null): LeaveRequest
     {
         return DB::transaction(function () use ($leaveRequest, $approver, $remarks) {
             resolve(PayrollPeriodGuard::class)->assertOpen($leaveRequest->start_date->toDateString(), $leaveRequest->end_date->toDateString());
@@ -154,9 +155,7 @@ class LeaveService
                 throw new InvalidArgumentException('Only pending leave requests can be approved.');
             }
 
-            if ($leaveRequest->leaveType->requires_proof && empty($leaveRequest->document_path)) {
-                throw new InvalidArgumentException('This leave type requires a supporting document before approval.');
-            }
+            // Supporting proof is advisory. The approval screen warns HR when it is missing.
 
             $dates = resolve(LeaveLedger::class)->dates($leaveRequest);
             resolve(LeaveLedger::class)->move($leaveRequest->employee, $leaveRequest->leaveType, $dates, 'approve');
@@ -164,7 +163,8 @@ class LeaveService
             // Update leave request
             $leaveRequest->update([
                 'status' => 'approved',
-                'approved_by' => $approver->id,
+                'approved_by' => $approver instanceof Employee ? $approver->id : $approver->employee_id,
+                'reviewed_by_user_id' => $approver instanceof Employee ? auth()->id() : $approver->id,
                 'actioned_at' => now(),
                 'admin_remarks' => $remarks,
             ]);
@@ -196,6 +196,10 @@ class LeaveService
                         'notes' => "Approved Leave: {$leaveRequest->leaveType->name}",
                         'clock_in' => null,
                         'clock_out' => null,
+                        'clock_out_date' => null,
+                        'attendance_timezone' => null,
+                        'clock_in_at_utc' => null,
+                        'clock_out_at_utc' => null,
                         'total_hours' => null,
                     ]);
                 } else {
@@ -215,7 +219,7 @@ class LeaveService
     /**
      * Reject a leave request and return reserved days to balance.
      */
-    public function rejectLeave(LeaveRequest $leaveRequest, Employee $approver, string $remarks): LeaveRequest
+    public function rejectLeave(LeaveRequest $leaveRequest, Employee|User $approver, string $remarks): LeaveRequest
     {
         return DB::transaction(function () use ($leaveRequest, $approver, $remarks) {
             resolve(PayrollPeriodGuard::class)->lock();
@@ -229,7 +233,8 @@ class LeaveService
 
             $leaveRequest->update([
                 'status' => 'rejected',
-                'approved_by' => $approver->id,
+                'approved_by' => $approver instanceof Employee ? $approver->id : $approver->employee_id,
+                'reviewed_by_user_id' => $approver instanceof Employee ? auth()->id() : $approver->id,
                 'actioned_at' => now(),
                 'admin_remarks' => $remarks,
             ]);

@@ -22,20 +22,22 @@ class PerUserPricing
         return [
             'per_user_monthly' => $price->per_user_monthly,
             'per_user_yearly' => $price->per_user_yearly,
-            'price_monthly' => $this->total($price->per_user_monthly, $allocatedUsers),
-            'price_yearly' => $this->total($price->per_user_yearly, $allocatedUsers),
+            'price_monthly' => $this->total($price->per_user_monthly, $allocatedUsers, $price->currency),
+            'price_yearly' => $this->total($price->per_user_yearly, $allocatedUsers, $price->currency),
         ];
     }
 
-    public function total(string $rate, int $allocatedUsers): string
+    public function total(string $rate, int $allocatedUsers, string $currency = 'INR'): string
     {
-        [$whole, $fraction] = array_pad(explode('.', $rate, 2), 2, '');
-        $minor = ((int) $whole * 100) + (int) str_pad(substr($fraction, 0, 2), 2, '0');
+        if ($allocatedUsers < 1 || $allocatedUsers > 100000) {
+            throw new InvalidArgumentException('Allocate between 1 and 100,000 users.');
+        }
+        $minor = BillingMoney::minor($rate, $currency);
         $total = $minor * $allocatedUsers;
-        if ($total > 9999999999) {
+        if ($total > BillingMoney::maximumMinor($currency)) {
             throw new InvalidArgumentException('The calculated price exceeds the supported billing amount. Reduce the rate or allocated users.');
         }
 
-        return sprintf('%d.%02d', intdiv($total, 100), $total % 100);
+        return BillingMoney::decimal($total, $currency);
     }
 }

@@ -91,9 +91,9 @@
                         </span>
                     </td>
                     <td>
-                        @if($batch->processor)
-                            <small class="text-dark d-block fw-semibold">{{ $batch->processor->full_name }}</small>
-                            <small class="text-muted" style="font-size: 0.75rem;">{{ $batch->processed_at?->format('d M Y, h:i A') }}</small>
+                        @if($batch->preparedBy || $batch->processor)
+                            <small class="text-dark d-block fw-semibold">{{ $batch->preparedBy?->name ?? $batch->processor?->full_name }}</small>
+                            <small class="text-muted" style="font-size: 0.75rem;">{{ $batch->processed_at?->format('d M Y, '.\App\Support\CompanyTime::pattern()) }}</small>
                         @else
                             <span class="text-muted small">—</span>
                         @endif

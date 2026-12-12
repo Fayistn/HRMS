@@ -19,8 +19,8 @@
         data-employee-id="{{ $row['employee']->id }}" data-day="{{ $d }}"
         data-employee="{{ $row['employee']->full_name }}" data-date="{{ $currentDayCarbon->format('l, d F Y') }}"
         data-status="{{ $statusLabel }}"
-        data-clock-in="{{ $dayData['clock_in'] ? substr($dayData['clock_in'], 0, 5) : '—' }}"
-        data-clock-out="{{ $dayData['clock_out'] ? substr($dayData['clock_out'], 0, 5) : 'Not clocked out' }}"
+        data-clock-in="{{ $dayData['clock_in'] ? \App\Support\CompanyTime::format($dayData['clock_in']) : '—' }}"
+        data-clock-out="{{ $dayData['clock_out'] ? \App\Support\CompanyTime::format($dayData['clock_out']).(!empty($dayData['clock_out_date']) && $dayData['clock_out_date'] !== $dayData['date'] ? ' · '.\Carbon\Carbon::parse($dayData['clock_out_date'])->format('d M').' (next day)' : '') : 'Not clocked out' }}"
         data-recorded="{{ \App\Support\DurationFormatter::compact($dayData['recorded_minutes']) }}"
         data-working="{{ $workingTime }}" data-break="{{ $breakTime }}" data-overtime="{{ $overtime }}">
         <span class="attendance-cell-top">

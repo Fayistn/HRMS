@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models\Landlord;
 
+use App\Casts\BillingUtcDateTime;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -39,6 +40,7 @@ class Invoice extends Model
         'status',
         'payment_method',
         'paid_at',
+        'subscription_id', 'is_test', 'billing_state', 'request_key', 'billing_snapshot', 'applied_at',
     ];
 
     /**
@@ -49,8 +51,9 @@ class Invoice extends Model
     protected function casts(): array
     {
         return [
-            'amount' => 'decimal:2',
-            'paid_at' => 'datetime',
+            'amount' => 'decimal:'.(($this->attributes['currency'] ?? '') === 'BHD' ? 3 : 2),
+            'is_test' => 'boolean', 'billing_snapshot' => 'array', 'applied_at' => BillingUtcDateTime::class,
+            'paid_at' => BillingUtcDateTime::class,
         ];
     }
 
@@ -62,5 +65,10 @@ class Invoice extends Model
     public function tenant(): BelongsTo
     {
         return $this->belongsTo(Tenant::class, 'tenant_id');
+    }
+
+    public function getCasts(): array
+    {
+        return array_replace(parent::getCasts(), array_fill_keys(['amount'], 'decimal:'.(($this->attributes['currency'] ?? '') === 'BHD' ? 3 : 2)));
     }
 }

@@ -88,7 +88,7 @@ class DashboardController extends Controller
             }
 
             // Employee Today Attendance
-            $todayEmpAttendance = $employee->todayAttendance;
+            $todayEmpAttendance = $employee->current_shift_attendance;
 
             // Current Month Attendance Stats
             $startOfMonth = now()->startOfMonth()->toDateString();

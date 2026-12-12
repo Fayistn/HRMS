@@ -12,10 +12,12 @@ use App\Models\Tenant\CompanySetting;
 use App\Models\Tenant\Employee;
 use App\Models\Tenant\LeaveType;
 use App\Models\Tenant\PayrollAdjustment;
+use App\Models\Tenant\Permission;
 use App\Models\Tenant\Role;
 use App\Models\Tenant\SalarySlip;
 use App\Models\Tenant\User;
 use App\Services\Tenant\LeaveService;
+use App\Services\Tenant\Money;
 use App\Services\Tenant\PayrollService;
 use App\Services\Tenant\SalaryBreakdownService;
 use App\Services\Tenant\SalaryHistoryService;
@@ -75,6 +77,93 @@ class SalaryBreakdownTest extends TestCase
         return $this->get('http://salarycalc.localhost:8000/payroll/slips/'.$slip->id.'/breakdown');
     }
 
+    public function test_empty_attendance_month_is_provisional_and_cannot_be_published_until_resolved(): void
+    {
+        Attendance::query()->delete();
+        $slip = $this->prepareSlip();
+        $data = $this->explanation($slip);
+        $this->assertSame(21, $data['pending_days']);
+        $this->assertSame(0, $data['unpaid_days']);
+        $this->assertSame('0.00', $data['attendance_deduction']);
+        $this->assertSame('33690.00', $slip->net_salary);
+        $notice = 'Attendance is incomplete. This salary amount is provisional and cannot be approved yet.';
+        $savedSlip = $slip->getRawOriginal();
+        $savedPayroll = $slip->payroll->getRawOriginal();
+        $audits = AuditLog::count();
+        $review = $this->get('http://salarycalc.localhost:8000/payroll/'.$slip->payroll_id)
+            ->assertOk()->assertSee($notice)->assertSee('Attendance pending: 21 day(s)');
+        $document = new \DOMDocument;
+        @$document->loadHTML($review->getContent());
+        $xpath = new \DOMXPath($document);
+        $this->assertSame(1, $xpath->query('//button[@data-confirm-title="Approve payroll?" and @disabled]')->length);
+        $page = $this->page($slip)->assertOk()->assertSee('Unmarked attendance')->assertSee('Unmarked attendance — requires review')->assertSee('Provisional salary');
+        @$document->loadHTML($page->getContent());
+        $xpath = new \DOMXPath($document);
+        $this->assertSame(21, $xpath->query('//*[@id="unmarkedAttendanceSection"]//tbody/tr')->length);
+        $this->assertSame(1, $xpath->query('//*[@id="unmarkedAttendanceSection"]/preceding-sibling::section[1]//*[@id="salaryEquationHeading"]')->length);
+        $logUrl = $xpath->query('//*[@id="unmarkedAttendanceSection"]//a')->item(0)->getAttribute('href');
+        parse_str(parse_url($logUrl, PHP_URL_QUERY), $logQuery);
+        $this->assertSame(['date' => '2026-08-03', 'employee_id' => (string) $this->employee->id, 'log' => '1'], $logQuery);
+        $this->get($logUrl)->assertOk()->assertViewHas('selectedEmployeeId', $this->employee->id)
+            ->assertViewHas('date', '2026-08-03')->assertSee('manualAttendanceModal');
+        $this->get('http://salarycalc.localhost:8000/payroll/slips/'.$slip->id.'/print')
+            ->assertOk()->assertSee($notice)->assertSee('Attendance pending: 21 working day(s)')->assertSee('33,690.00');
+        $this->assertSame($savedSlip, $slip->refresh()->getRawOriginal());
+        $this->assertSame($savedPayroll, $slip->payroll->getRawOriginal());
+        $this->assertSame($audits, AuditLog::count());
+        $this->post('http://salarycalc.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('error');
+        $this->assertSame('draft', $slip->payroll->refresh()->status);
+        $this->assertStringContainsString('working days need attendance or approved leave', (string) session('error'));
+
+        Attendance::withTrashed()->restore();
+        $this->page($slip->fresh())->assertOk()->assertSee('Unmarked attendance');
+        $this->post('http://salarycalc.localhost:8000/payroll/generate', ['month' => 8, 'year' => 2026])
+            ->assertSessionHas('success');
+        $slip = $slip->fresh()->load('payroll');
+        $this->assertSame(0, $this->explanation($slip)['pending_days']);
+        $this->assertSame('33690.00', $slip->net_salary);
+        $this->page($slip)->assertOk()->assertDontSee('unmarkedAttendanceSection', false);
+        $approved = $this->post('http://salarycalc.localhost:8000/payroll/'.$slip->payroll_id.'/approve');
+        $this->assertFalse(session()->has('error'), (string) session('error'));
+        $approved->assertSessionHas('success');
+        $this->assertSame('approved', $slip->payroll->refresh()->status);
+        $this->get('http://salarycalc.localhost:8000/payroll/slips/'.$slip->id.'/print')->assertOk()->assertDontSee('provisional');
+    }
+
+    public function test_summary_shows_saved_totals_and_optional_detail_sections_start_collapsed(): void
+    {
+        $slip = $this->prepareSlip();
+        $response = $this->page($slip)->assertOk()->assertSee('Salary summary')->assertSee('No confirmed payable OT was included.');
+        $document = new \DOMDocument;
+        @$document->loadHTML($response->getContent());
+        $xpath = new \DOMXPath($document);
+        foreach (['gross' => 'INR 34,100.00', 'attendance_deduction' => 'INR 0.00', 'other_deductions' => 'INR 410.00', 'net' => 'INR 33,690.00'] as $key => $expected) {
+            $this->assertSame($expected, trim($xpath->query('//*[@data-total="'.$key.'"]')->item(0)->textContent));
+        }
+        foreach (['salaryProrationDetails', 'salaryAttendanceDetails'] as $id) {
+            $this->assertSame('false', $xpath->query('//*[@aria-controls="'.$id.'"]')->item(0)->getAttribute('aria-expanded'));
+            $this->assertStringNotContainsString('show', $xpath->query('//*[@id="'.$id.'"]')->item(0)->getAttribute('class'));
+        }
+        $this->assertSame(31, $xpath->query('//*[@id="salaryAttendanceTable"]/tbody/tr')->length);
+    }
+
+    public function test_unmarked_card_is_read_only_for_payroll_readers_and_published_slips(): void
+    {
+        Attendance::whereDate('date', '2026-08-11')->delete();
+        $slip = $this->prepareSlip();
+        $reader = Role::create(['name' => 'Payroll reader', 'is_system' => false]);
+        $reader->permissions()->attach(Permission::where('name', 'view_payroll')->firstOrFail()->id);
+        $this->admin->update(['role_id' => $reader->id]);
+        $this->actingAs($this->admin->fresh(), 'web');
+        $savedSlip = $slip->getRawOriginal();
+        $this->page($slip)->assertOk()->assertSee('Unmarked attendance')->assertSee('Provisional salary')->assertDontSee('Log attendance');
+        $this->get('http://salarycalc.localhost:8000/attendance?date=2026-08-11&employee_id='.$this->employee->id.'&log=1')->assertForbidden();
+        $this->assertSame($savedSlip, $slip->refresh()->getRawOriginal());
+        $slip->payroll->update(['status' => 'approved']); // Legacy published snapshot with a missing date.
+        $this->page($slip)->assertOk()->assertSee('Saved calculation')->assertSee('Published salary amounts remain unchanged')
+            ->assertDontSee('Provisional salary')->assertDontSee('Log attendance');
+    }
+
     public static function deductionPolicies(): array
     {
         return [
@@ -112,7 +201,27 @@ class SalaryBreakdownTest extends TestCase
         $this->assertSame(3.5, $data['unpaid_days']);
         $this->assertCount(31, $data['days']);
         $this->assertSame([], $data['warnings']);
+        $this->assertSame([], $data['unmarked_days']);
         $days = collect($data['days'])->keyBy('date');
+        $expectedLoss = match ($basis.' '.$divisor) {
+            'basic calendar' => '1000.00', 'gross calendar' => '1100.00',
+            'basic fixed_30' => '1033.33', 'gross fixed_30' => '1136.67',
+        };
+        $expectedBasic = $divisor === 'calendar' ? '0.00' : '-33.33';
+        $this->assertSame($expectedLoss, $days['2026-08-14']['daily_attendance_deduction']);
+        $this->assertSame($expectedBasic, $days['2026-08-14']['basic_earning']);
+        $this->assertSame($divisor === 'calendar' ? '500.00' : '483.33', $days['2026-08-12']['basic_earning']);
+        $this->assertSame('1000.00', $days['2026-08-13']['basic_earning']); // Paid leave.
+        $this->assertSame('1000.00', $days['2026-08-15']['basic_earning']); // Holiday.
+        $this->assertSame('1000.00', $days['2026-08-16']['basic_earning']); // Day off.
+        $this->assertSame('1000.00', $days['2026-08-17']['basic_earning']); // Late does not reduce salary.
+        $basicLoss = $divisor === 'calendar' ? '3500.00' : '3616.67';
+        $this->assertSame(Money::decimal(3100000 - Money::minor($basicLoss)), $data['daily_basic_total']);
+        $this->assertSame('3100.00', $data['daily_salary_summary']['monthly_allowances']);
+        $this->assertSame(Money::decimal(Money::minor($deduction) - Money::minor($basicLoss)), $data['daily_salary_summary']['allowance_deduction']);
+        $this->assertTrue($data['daily_salary_summary']['can_reconcile_net']);
+        $this->assertSame(Money::minor($net), Money::minor($data['daily_basic_total']) + Money::minor($data['daily_salary_summary']['earned_allowances'])
+            + Money::minor($data['ot_pay']) + Money::minor($data['daily_salary_summary']['extra_earnings']) - Money::minor($data['other_deductions']));
         $this->assertSame('1 unpaid day', $days['2026-08-14']['effect']);
         $this->assertStringContainsString('Approved unpaid leave', $days['2026-08-14']['attendance']);
         $this->assertSame('No attendance deduction', $days['2026-08-13']['effect']);
@@ -124,6 +233,13 @@ class SalaryBreakdownTest extends TestCase
         @$document->loadHTML($page->getContent());
         $xpath = new \DOMXPath($document);
         $this->assertSame(31, $xpath->query('//table[@id="salaryAttendanceTable"]/tbody/tr')->length);
+        $normal = $xpath->query('//tr[@data-date="2026-08-14"]//*[@data-daily-basic]')->item(0);
+        $this->assertSame($expectedBasic, $normal->getAttribute('data-daily-basic'));
+        $this->assertStringNotContainsString('Basic salary', $normal->textContent);
+        $this->assertSame(1, $xpath->query('//tr[@data-date="2026-08-14"]//*[@data-daily-basic]//i[contains(@class,"bi-briefcase")]')->length);
+        $this->assertSame(1, $xpath->query('//tr[@data-date="2026-08-14"]//*[@data-daily-basic]//*[@data-bs-toggle="tooltip" and @aria-label]')->length);
+        $this->assertSame('INR 3,100.00', str_replace('+ ', '', trim($xpath->query('//*[@data-basic-summary="allowances"]')->item(0)->textContent)));
+        $this->assertSame('INR '.number_format((float) $net, 2), trim($xpath->query('//*[@data-basic-summary="net"]')->item(0)->textContent));
         $this->assertSame('false', $xpath->evaluate('string(//button[@aria-controls="salaryAttendanceDetails"]/@aria-expanded)'));
         $this->get('http://salarycalc.localhost:8000/payroll/'.$slip->payroll_id)->assertOk()->assertSee('View calculation');
     }
@@ -159,6 +275,10 @@ class SalaryBreakdownTest extends TestCase
         $this->assertCount(2, $data['rate_groups']);
         $this->assertSame([1, 1], array_column($data['rate_groups'], 'unpaid_days'));
         $this->assertSame([], $data['warnings']);
+        $days = collect($data['days'])->keyBy('date');
+        $this->assertSame('0.00', $days['2026-08-10']['basic_earning']);
+        $this->assertSame('0.00', $days['2026-08-20']['basic_earning']); // New package has basic salary only.
+        $this->assertSame('2000.00', $days['2026-08-21']['basic_earning']);
         $this->page($slip)->assertOk()->assertSee('31000.00 × 15 days + 62000.00 × 16 days');
     }
 
@@ -173,12 +293,19 @@ class SalaryBreakdownTest extends TestCase
         $this->assertSame('11954.52', $data['net']);
         $this->assertSame('0.00', $data['attendance_deduction']);
         $this->assertSame(1, $data['missing_days']);
+        $this->assertSame(1, $data['pending_days']);
         $days = collect($data['days'])->keyBy('date');
-        $this->assertSame('Missing attendance — requires review', $days['2026-08-11']['effect']);
+        $this->assertSame('1000.00', $days['2026-08-11']['basic_earning']); // Provisional saved contribution, not an absence.
+        $this->assertSame('11000.00', $data['daily_basic_total']);
+        $this->assertSame('1100.00', $data['daily_salary_summary']['monthly_allowances']);
+        $this->assertSame('Unmarked attendance — requires review', $days['2026-08-11']['effect']);
+        $this->assertSame(['2026-08-11'], array_column($data['unmarked_days'], 'date'));
         foreach (['2026-08-09', '2026-08-21'] as $date) {
             $this->assertSame('Not included in the saved calculation', $days[$date]['effect']);
+            $this->assertNull($days[$date]['basic_earning']);
+            $this->assertNull($days[$date]['ot_earning']);
         }
-        $this->page($slip)->assertOk()->assertSee('They have not been assumed absent');
+        $this->page($slip)->assertOk()->assertSee('Unmarked does not mean absent');
     }
 
     public function test_legacy_slip_and_inconsistent_snapshot_show_saved_amounts(): void
@@ -189,16 +316,24 @@ class SalaryBreakdownTest extends TestCase
         $slip->update(['calculation_snapshot' => $snapshot]);
         $data = $this->explanation($slip);
         $this->assertNotEmpty($data['warnings']);
+        $this->assertNull($data['daily_basic_total']);
+        $this->assertNull($data['daily_salary_summary']);
         $this->assertSame('33690.00', $data['net']);
         $slip->update(['calculation_snapshot' => null, 'earnings_breakdown' => null, 'deductions_breakdown' => null]);
         $data = $this->explanation($slip);
         $this->assertFalse($data['has_details']);
+        $this->assertNull($data['daily_salary_summary']);
+        $this->assertNull($data['pending_days']);
+        $this->assertSame([], $data['unmarked_days']);
         $this->assertNull($data['attendance_deduction']);
         $this->page($slip)->assertOk()->assertSee('unavailable for this older payslip')->assertSee('INR 33,690.00')->assertDontSee('salaryAttendanceTable');
+        $this->get('http://salarycalc.localhost:8000/payroll/'.$slip->payroll_id)->assertOk()->assertSee('Attendance details unavailable');
+        $this->get('http://salarycalc.localhost:8000/payroll/slips/'.$slip->id.'/print')->assertOk()->assertSee('Attendance pending: Details unavailable');
     }
 
     public function test_employee_ownership_publication_and_archived_parent_apply_to_breakdown_and_print(): void
     {
+        Attendance::whereDate('date', '2026-08-11')->delete();
         $slip = $this->prepareSlip();
         $employeeRole = Role::where('name', 'Employee')->firstOrFail();
         $user = $this->admin;
@@ -207,7 +342,7 @@ class SalaryBreakdownTest extends TestCase
         $this->actingAs($user, 'web');
         $this->page($slip)->assertForbidden();
         $slip->payroll->update(['status' => 'approved']);
-        $this->page($slip)->assertOk();
+        $this->page($slip)->assertOk()->assertSee('Unmarked attendance')->assertSee('Published salary amounts remain unchanged')->assertDontSee('Log attendance');
         $this->get('http://salarycalc.localhost:8000/payroll/my-slips')->assertOk()->assertSee('View calculation')->assertSee('Net payable')->assertDontSee('Net Amount Paid');
         $other = Employee::create(['employee_code' => 'OTHER', 'first_name' => 'Other employee', 'email' => 'other@salarycalc.test', 'joining_date' => '2026-01-01', 'employment_type' => 'full_time', 'employment_status' => 'active']);
         $otherSlip = $slip->replicate();

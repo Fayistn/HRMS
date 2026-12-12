@@ -11,6 +11,9 @@ use App\Models\Tenant\Employee;
 use App\Models\Tenant\LeaveBalance;
 use App\Models\Tenant\LeaveRequest;
 use App\Models\Tenant\LeaveType;
+use App\Models\Tenant\Role;
+use App\Models\Tenant\User;
+use App\Services\Tenant\LeaveService;
 use App\Services\TenantService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -277,6 +280,82 @@ class TenantLeaveTest extends TestCase
         $this->assertNotNull($leaveRequest);
         $this->assertNotNull($leaveRequest->document_path);
         Storage::disk('local')->assertExists($leaveRequest->document_path);
+    }
+
+    public function test_recommended_document_is_optional_for_application_and_authorized_approval(): void
+    {
+        $this->post('http://leavecorp.localhost:8000/login', ['email' => 'admin@leavecorp.test', 'password' => 'Password@123']);
+        $this->tenantService->switchToTenant($this->tenant);
+        $admin = User::where('email', 'admin@leavecorp.test')->firstOrFail();
+        $sickLeave = LeaveType::where('name', 'Sick Leave')->firstOrFail();
+        $sickLeave->update(['requires_proof' => true]);
+        $applicant = $this->createLeaveApplicant('PROOF-OPTIONAL', 'optional@leavecorp.test');
+        $staffUser = User::create([
+            'employee_id' => $applicant->id, 'name' => $applicant->full_name, 'email' => $applicant->email,
+            'password' => 'Password@123', 'role_id' => Role::where('name', 'Employee')->firstOrFail()->id, 'is_active' => true,
+        ]);
+        $this->actingAs($staffUser, 'web');
+        $this->post('http://leavecorp.localhost:8000/leaves', [
+            'leave_type_id' => $sickLeave->id, 'start_date' => '2026-11-02', 'end_date' => '2026-11-02', 'reason' => 'Unwell; no certificate available',
+        ])->assertSessionHasNoErrors()->assertSessionHas('success');
+        $leave = LeaveRequest::where('employee_id', $applicant->id)->firstOrFail();
+        $this->assertNull($leave->document_path);
+        $this->assertSame('pending', $leave->status);
+        $page = $this->get('http://leavecorp.localhost:8000/leaves')->assertOk()->assertSee('Document recommended')
+            ->assertSee('Supporting Certificate / Document (Optional)');
+        $document = new \DOMDocument;
+        @$document->loadHTML($page->getContent());
+        $xpath = new \DOMXPath($document);
+        $this->assertSame(0, $xpath->query('//*[@id="leave_document_file"]/@required')->length);
+        $this->assertSame(0, $xpath->query('//label[@for="leave_document_file"]//span[contains(@class,"text-danger")]')->length);
+        $this->post('http://leavecorp.localhost:8000/leaves/'.$leave->id.'/approve')->assertForbidden();
+        $this->assertSame('pending', $leave->refresh()->status);
+
+        $this->actingAs($admin, 'web');
+        $review = $this->get('http://leavecorp.localhost:8000/leaves')->assertOk()->assertSee('No supporting document is attached.');
+        @$document->loadHTML($review->getContent());
+        $xpath = new \DOMXPath($document);
+        $this->assertSame('1', $xpath->evaluate('string(//button[@data-bs-target="#approveModal" and @data-id="'.$leave->id.'"]/@data-proof-missing)'));
+        $this->post('http://leavecorp.localhost:8000/leaves/'.$leave->id.'/approve', ['admin_remarks' => 'Reviewed without a certificate'])
+            ->assertSessionHasNoErrors()->assertSessionHas('success')->assertSessionMissing('error');
+        $this->assertSame('approved', $leave->refresh()->status);
+        $this->assertNull($leave->document_path);
+        $this->assertSame($this->employee->id, $leave->approved_by);
+        $balance = LeaveBalance::where('employee_id', $applicant->id)->where('leave_type_id', $sickLeave->id)->firstOrFail();
+        $this->assertEquals(1, $balance->used_days);
+        $this->assertEquals(0, $balance->pending_days);
+        $this->assertSame('on_leave', Attendance::where('employee_id', $applicant->id)->whereDate('date', '2026-11-02')->firstOrFail()->status);
+    }
+
+    public function test_proof_reminder_is_not_marked_for_attached_documents_or_other_leave_types(): void
+    {
+        Storage::fake('local');
+        $this->post('http://leavecorp.localhost:8000/login', ['email' => 'admin@leavecorp.test', 'password' => 'Password@123']);
+        $this->tenantService->switchToTenant($this->tenant);
+        $sick = LeaveType::where('name', 'Sick Leave')->firstOrFail();
+        $sick->update(['requires_proof' => true]);
+        $annual = LeaveType::where('name', 'Annual Leave')->firstOrFail();
+        $annual->update(['requires_proof' => false]);
+        $applicant = $this->createLeaveApplicant('PROOF-PRESENT', 'proof@leavecorp.test');
+        $service = resolve(LeaveService::class);
+        $withoutReminder = $service->applyLeave($applicant, [
+            'leave_type_id' => $annual->id, 'start_date' => '2026-11-03', 'end_date' => '2026-11-03', 'reason' => 'Annual leave',
+        ]);
+        $withDocument = $service->applyLeave($applicant, [
+            'leave_type_id' => $sick->id, 'start_date' => '2026-11-04', 'end_date' => '2026-11-04', 'reason' => 'Supported leave',
+        ], UploadedFile::fake()->createWithContent('supporting.txt', 'Supporting information'));
+        $page = $this->get('http://leavecorp.localhost:8000/leaves')->assertOk();
+        $document = new \DOMDocument;
+        @$document->loadHTML($page->getContent());
+        $xpath = new \DOMXPath($document);
+        foreach ([$withoutReminder, $withDocument] as $leave) {
+            $this->assertSame('0', $xpath->evaluate('string(//button[@data-bs-target="#approveModal" and @data-id="'.$leave->id.'"]/@data-proof-missing)'));
+        }
+        Storage::disk('local')->assertExists($withDocument->document_path);
+        $this->post('http://leavecorp.localhost:8000/leaves/'.$withDocument->id.'/approve')
+            ->assertSessionHas('success')->assertSessionMissing('error');
+        $this->assertSame('approved', $withDocument->refresh()->status);
+        Storage::disk('local')->assertExists($withDocument->document_path);
     }
 
     private function createLeaveApplicant(string $employeeCode, string $email): Employee

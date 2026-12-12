@@ -100,14 +100,15 @@
                                 </div>
 
                                 <p class="text-muted-custom small mb-4">{{ $plan->description }}</p>
+                                @if($isCurrentPlan && !$plan->is_active)<p class="small text-success">Closed to new subscriptions. Your existing agreement can still be renewed.</p>@endif
 
                                 <div class="mb-4">
                                     <div class="d-flex align-items-end gap-2 flex-wrap">
-                                        <span class="h2 price fw-bold mb-0">{{ $planPrice->currency }} {{ number_format((float) $planPrice->per_user_monthly, 2) }}</span>
+                                        <span class="h2 price fw-bold mb-0">{{ $planPrice->currency }} {{ number_format((float) $planPrice->per_user_monthly, \App\Services\Landlord\BillingMoney::decimals($planPrice->currency)) }}</span>
                                         <span class="text-muted-custom mb-1">/ user / month</span>
                                     </div>
                                     <div class="small text-muted-custom mt-2">
-                                        {{ $planPrice->currency }} {{ number_format((float) $planPrice->per_user_yearly, 2) }} per user when billed yearly
+                                        {{ $planPrice->currency }} {{ number_format((float) $planPrice->per_user_yearly, \App\Services\Landlord\BillingMoney::decimals($planPrice->currency)) }} per user when billed yearly
                                     </div>
                                 </div>
 
@@ -140,7 +141,7 @@
         @endif
 
         <p class="text-center text-muted-custom small mt-4 mb-0">
-            This page does not collect payment. Support will confirm the selected plan and reactivate the workspace.
+            This page does not collect payment. Authorised billing users can <a href="{{ route('tenant.billing.index') }}">sign in to Subscription & Billing</a> to renew. Payments require Super Admin verification; company suspension remains separate.
         </p>
     </main>
 </body>

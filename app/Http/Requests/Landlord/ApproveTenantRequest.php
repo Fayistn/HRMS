@@ -18,6 +18,7 @@ class ApproveTenantRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'admin_account_type' => ['nullable', 'in:administration,employee'],
             'initial_admin_password' => [
                 'required',
                 'confirmed',

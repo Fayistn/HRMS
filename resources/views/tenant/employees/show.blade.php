@@ -3,7 +3,8 @@
 @section('title', $employee->full_name . ' - Employee Profile')
 
 @section('content')
-@php($canUploadDocuments = auth()->user()->employee_id === $employee->id || auth()->user()->hasPermission('edit_employees') || auth()->user()->hasPermission('manage_employees') || auth()->user()->hasRole('Company Admin'))
+@php($hasDocumentVault = \App\Support\PlanFeatures::allows('document_vault'))
+@php($canUploadDocuments = $hasDocumentVault && (auth()->user()->employee_id === $employee->id || auth()->user()->hasPermission('edit_employees') || auth()->user()->hasPermission('manage_employees') || auth()->user()->hasRole('Company Admin')))
 @php($canRecordLeaving = auth()->user()->hasAnyPermission(['edit_employees', 'manage_employees']))
 <!-- Top Header & Breadcrumb -->
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
@@ -139,6 +140,7 @@
             <i class="bi bi-cash-stack me-1"></i> Compensation & Bank
         </button>
     </li>
+    @if($hasDocumentVault)
     <li class="nav-item" role="presentation">
         <button class="nav-link fw-semibold text-dark d-flex align-items-center gap-2" id="documents-tab" data-bs-toggle="tab" data-bs-target="#documents" type="button" role="tab">
             <i class="bi bi-folder-fill text-warning"></i> Document Vault
@@ -146,6 +148,7 @@
         </button>
     </li>
 
+    @endif
 </ul>
 
 <!-- Tabs Content Panes -->
@@ -310,7 +313,8 @@
                 <div class="col-md-3">
                     <div class="p-3 bg-light rounded-3 border">
                         <div class="text-muted small mb-1">Basic Monthly Salary</div>
-                        <div class="small text-secondary mb-1">OT pay: {{ ($currentOvertime['enabled'] ?? false) ? (($tenant->currency ?? '').' '.$currentOvertime['hourly_rate'].' / hour') : 'Disabled' }}</div>
+                        <div class="small text-secondary mb-1">OT pay: {{ ($currentOvertime['enabled'] ?? false) ? (($currentOvertime['error'] ?? null) ? 'Schedule required' : (($tenant->currency ?? '').' '.$currentOvertime['hourly_rate'].' / hour')) : 'Disabled' }}</div>
+                        @include('tenant.employees._overtime_rate_details', ['overtimePolicy' => $currentOvertime])
                         <div class="fw-bold fs-4 text-primary">
                             {{ number_format((float) ($currentSalary['basic_salary'] ?? $employee->basic_salary ?? 0), 2) }}
                             <small class="fs-6 text-muted">{{ $tenant->currency ?? 'USD' }}</small>
@@ -399,6 +403,7 @@
     </div>
 
     <!-- 4. Document Vault Pane -->
+    @if($hasDocumentVault)
     <div class="tab-pane fade" id="documents" role="tabpanel">
         <div class="card-custom">
             <div class="d-flex justify-content-between align-items-center mb-3">
@@ -496,6 +501,7 @@
         </div>
     </div>
 
+    @endif
 </div>
 
 <!-- Upload Document Modal -->

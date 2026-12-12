@@ -2,10 +2,19 @@
 
 ## Setup and use
 
-1. In Employees → Salary & Benefits, save a dated revision with **OT pay enabled** and a positive **OT rate per hour** in the payroll currency. Existing revisions remain disabled; no rates are inferred from basic salary.
+1. In Employees → Salary & Benefits, save a dated revision with **OT pay enabled**. Choose a positive **Fixed hourly rate**, or **Percentage of basic hourly pay**. New percentage revisions calculate the rate automatically for each attendance month using basic salary ÷ (calendar days × scheduled working hours per day) × percentage. A valid applicable schedule is required; normal working hours exclude its unpaid break. Existing revisions remain unchanged; no rates are enabled automatically. See OVERTIME_PERCENTAGE.md.
 2. Set an active work schedule and its overtime threshold. Attendance subtracts the saved daily unpaid break first. On working days, only minutes above the OT threshold qualify; on company holidays or scheduled days off, all working minutes qualify. A date that is both a holiday and a day off is counted once.
 3. Open **Overtime confirmation** in daily/monthly attendance or the draft payroll review. Select entries and confirm the payable minutes. HR can reduce the number to zero with a reason. Estimates show eligible time; only confirmed time is paid. Bulk submissions support up to 200 entries and are atomic.
-4. Recalculate the draft, review the salary calculation and publish after completeness checks pass. Unconfirmed or stale OT, missing punches, conflicting leave and missing required schedule details prevent payroll approval for OT-enabled employees.
+4. Confirming OT automatically recalculates existing, unarchived drafts for the affected attendance months. Review the updated salary calculation and publish only after completeness checks pass. If no draft exists, confirmation does not create one. Other attendance, leave or salary changes still require draft recalculation. Unconfirmed or stale OT, missing punches, conflicting leave and missing required schedule details prevent payroll approval for OT-enabled employees.
+
+## Review controls (13 October 2026)
+
+- Filter confirmed/not-confirmed entries and select a name from **Employee** to show only that employee's OT entries. **All employees** restores the full authorized selection. Employee and confirmation filters apply together. Options come from the already permission-scoped OT rows and filter by employee ID, so matching names do not mix records. Rows stay grouped by name/ID and chronological within an employee. Employee order, general Sort by and the three aggregate minute cards were removed at the user's request; eligible and payable values remain in individual rows.
+- Invalid or empty selected minutes are highlighted and disable confirmation. Changing a filter deselects hidden entries so invisible edits cannot be submitted accidentally. Confirm all selects at most 200 visible reviewable rows. Automatic draft recalculation remains in place.
+- OT confirmation, attendance/reviewer audit, draft generation, snapshots, issues and fingerprints commit in one tenant transaction under the existing settings/period lock. Each affected draft recalculates once, even when multiple employees/dates are confirmed. Failure rolls everything back. Other months, missing batches, archived drafts and approved/paid history are not recalculated or restored.
+- Attendance managers may trigger this derived refresh through their existing confirmation permission; they gain no standalone payroll creation, reading, approval or payment permission. The reviewer is the audited actor. If the reviewer has no linked employee, the existing batch processor is retained; if neither has a usable employee, confirmation fails and rolls back.
+- The approval card groups saved issues by employee, with OT, unmarked attendance, salary and other-check badges. Collapsed details retain every original issue; this presentation never relaxes approval guards. OT input errors outside the routine confirmation message remain visible as other checks and in the OT table.
+
 
 Employees can read their own OT information but cannot confirm it. Team attendance access does not expose colleagues' OT pay rates. Attendance managers and payroll processors can confirm. Published employee payslips retain their existing ownership and approved/paid restrictions.
 
@@ -29,7 +38,7 @@ Relevant clock/break/status/calendar/schedule/rate/employment changes invalidate
 
 Payslips save per-date OT rates, eligible/payable minutes and reviewer context. Breakdown, ESS and print read the saved results only, without recalculating historical attendance or rates. Old payslips show available earnings and **OT calculation details unavailable**. Migration `2026_10_10_000001_add_overtime_pay` adds nullable columns only; it does not backfill rates, recalculate payroll or overwrite published results.
 
-Existing payroll country/currency restrictions remain in place. Rates are configured by HR; no statutory rate defaults, weekly limits, extended/double OT tiers, overnight punch support or payment transfers are added.
+Existing payroll country/currency restrictions remain in place. Rates are configured by HR; no statutory rate defaults, weekly limits, extended/double OT tiers or payment transfers are added. Continuous sessions crossing midnight are supported through explicit dates and saved UTC punches; see [OVERNIGHT_ATTENDANCE.md](OVERNIGHT_ATTENDANCE.md) for start-date classification, payroll attribution and safety limits.
 
 ## Upgrade and verification
 

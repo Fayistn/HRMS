@@ -65,6 +65,11 @@ class Payroll extends Model
         return $this->belongsTo(Employee::class, 'processed_by');
     }
 
+    public function preparedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'prepared_by_user_id')->withTrashed();
+    }
+
     /**
      * Get all salary slips belonging to this payroll batch.
      */

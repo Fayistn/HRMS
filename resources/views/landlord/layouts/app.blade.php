@@ -179,6 +179,7 @@
                             <i class="bi bi-tags me-1"></i> Plans & pricing
                         </a>
                     </li>
+                    <li class="nav-item"><a class="nav-link {{ request()->routeIs('landlord.billing.*') ? 'active' : '' }}" href="{{ route('landlord.billing.index') }}"><i class="bi bi-receipt me-1"></i> Billing</a></li>
                 </ul>
 
                 <ul class="navbar-nav align-items-lg-center">

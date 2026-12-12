@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Enums\LeadSource;
+use App\Models\Landlord\BillingEvent;
 use App\Models\Landlord\Country;
 use App\Models\Landlord\LandlordUser;
 use App\Models\Landlord\Plan;
@@ -12,7 +13,10 @@ use App\Models\Landlord\PlanPrice;
 use App\Models\Landlord\Subscription;
 use App\Models\Landlord\Tenant;
 use App\Models\Tenant\Employee;
+use App\Services\Landlord\PlanAvailabilityService;
+use App\Services\Landlord\TenantLifecycleService;
 use App\Services\TenantService;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -354,6 +358,7 @@ class LandlordPanelTest extends TestCase
             'status' => 'active',
             'starts_at' => now()->toDateString(),
             'expires_at' => now()->addYear()->toDateString(),
+            'administrative_reason' => 'Fictional administrative extension for test',
         ])->assertSessionHasNoErrors();
 
         $this->post("http://127.0.0.1:8000/landlord/tenants/{$tenant->id}/status", [
@@ -457,8 +462,7 @@ class LandlordPanelTest extends TestCase
         $tenantService->createDatabaseIfNotExists($tenant->database_name);
 
         try {
-            $this->get('http://expired-trial-co.localhost:8000/login')
-                ->assertRedirect('http://expired-trial-co.localhost:8000/workspace/expired');
+            $this->get('http://expired-trial-co.localhost:8000/login')->assertOk()->assertSee('name="email"', false);
 
             $this->get('http://expired-trial-co.localhost:8000/workspace/expired')
                 ->assertOk()
@@ -525,6 +529,7 @@ class LandlordPanelTest extends TestCase
             'status' => 'active',
             'starts_at' => now()->toDateString(),
             'expires_at' => now()->addYear()->toDateString(),
+            'administrative_reason' => 'Fictional administrative extension for test',
         ];
         $this->put("http://127.0.0.1:8000/landlord/tenants/{$tenant->id}/subscription", $subscriptionUpdate + ['allocated_users' => 1])
             ->assertSessionHas('error');
@@ -757,6 +762,180 @@ class LandlordPanelTest extends TestCase
             'plan_price_id' => $planPrice->id,
             'allocated_users' => 1,
         ];
+    }
+
+    public function test_plan_availability_controls_preserve_existing_records_and_audit_once(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $tenant = $this->createTenantWithSubscription('protected-agreement', 'active');
+        $plan = $tenant->subscription->plan;
+        $subscriptionBefore = $tenant->subscription->getAttributes();
+        $tenantBefore = $tenant->getAttributes();
+        $pricesBefore = $plan->prices()->get()->map->getAttributes()->all();
+        $country = Country::where('code', 'IN')->firstOrFail();
+        $url = "http://127.0.0.1:8000/landlord/plans/{$plan->id}/availability";
+
+        $this->put($url, ['is_active' => 0, 'country' => $country->id])
+            ->assertRedirect(route('landlord.plans.index', ['country' => $country->id]))
+            ->assertSessionHas('success');
+        $this->put($url, ['is_active' => 0])->assertSessionHas('success');
+        $this->assertFalse($plan->fresh()->is_active);
+        $this->assertTrue($tenant->subscription->fresh()->isValid());
+        $this->assertSame($subscriptionBefore, $tenant->subscription->fresh()->getAttributes());
+        $this->assertSame($tenantBefore, $tenant->fresh()->getAttributes());
+        $this->assertSame($pricesBefore, $plan->prices()->get()->map->getAttributes()->all());
+        $event = BillingEvent::where('kind', 'plan_availability_changed')->sole();
+        $this->assertSame($this->administrator->id, $event->details['landlord_user_id']);
+        $this->assertSame($plan->id, $event->details['plan_id']);
+        $this->assertFalse($event->details['is_active']);
+
+        $this->get(route('landlord.plans.index', ['country' => $country->id]))->assertOk()
+            ->assertSeeText('Disabled for new subscriptions')->assertSee('aria-checked="false"', false)
+            ->assertSee('title="Enable '.$plan->name.'"', false)
+            ->assertSeeText('Existing companies keep their access, agreed prices, licences and renewals.');
+        $this->put($url, ['is_active' => 1])->assertSessionHas('success');
+        $this->assertTrue($plan->fresh()->is_active);
+        $this->assertSame(2, BillingEvent::where('kind', 'plan_availability_changed')->count());
+    }
+
+    public function test_plan_availability_requires_active_super_admin_and_valid_input(): void
+    {
+        $plan = Plan::firstOrFail();
+        $url = "http://127.0.0.1:8000/landlord/plans/{$plan->id}/availability";
+        $this->put($url, ['is_active' => 0])->assertRedirect(route('landlord.login'));
+        $support = LandlordUser::create(['name' => 'Fictional Support', 'email' => 'availability-support@test.invalid',
+            'password' => 'Test-password-123', 'role' => 'support', 'is_active' => true]);
+        $this->actingAs($support, 'landlord')->put($url, ['is_active' => 0])->assertForbidden();
+        $this->actingAs($this->administrator, 'landlord');
+        $this->put($url, [])->assertSessionHasErrors('is_active');
+        $this->put($url, ['is_active' => 'disabled'])->assertSessionHasErrors('is_active');
+        $this->put($url, ['is_active' => 0, 'country' => 999999])->assertSessionHasErrors('country');
+        $this->put('http://127.0.0.1:8000/landlord/plans/999999/availability', ['is_active' => 0])->assertNotFound();
+        $this->administrator->update(['is_active' => false]);
+        $this->put($url, ['is_active' => 0])->assertForbidden();
+        $this->assertTrue($plan->fresh()->is_active);
+        $this->assertSame(0, BillingEvent::where('kind', 'plan_availability_changed')->count());
+    }
+
+    public function test_failed_plan_availability_audit_rolls_back_the_state(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $plan = Plan::firstOrFail();
+        DB::connection('landlord')->statement("CREATE TRIGGER reject_availability_audit BEFORE INSERT ON billing_events BEGIN SELECT RAISE(FAIL, 'Isolated audit failure'); END");
+        try {
+            resolve(PlanAvailabilityService::class)->setAvailability($plan, false);
+            $this->fail('Expected the isolated audit failure');
+        } catch (QueryException) {
+            $this->assertTrue($plan->fresh()->is_active);
+            $this->assertSame(0, BillingEvent::where('kind', 'plan_availability_changed')->count());
+        } finally {
+            DB::connection('landlord')->statement('DROP TRIGGER reject_availability_audit');
+        }
+    }
+
+    public function test_disabled_plan_cannot_be_used_for_new_company_even_with_direct_id(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $plan = Plan::where('slug', 'starter')->firstOrFail();
+        $payload = $this->tenantPayload($plan, 'disabled-new-company');
+        resolve(PlanAvailabilityService::class)->setAvailability($plan, false);
+        $this->post('http://127.0.0.1:8000/landlord/tenants', $payload)->assertSessionHasErrors('plan_price_id');
+        $this->assertFalse(Tenant::where('slug', 'disabled-new-company')->exists());
+        $this->expectException(\InvalidArgumentException::class);
+        resolve(TenantLifecycleService::class)->register($payload, $this->administrator);
+    }
+
+    public function test_legacy_current_disabled_plan_can_renew_and_change_allocation_at_saved_rate(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $tenant = $this->createTenantWithSubscription('legacy-disabled-renewal', 'pending');
+        $subscription = $tenant->subscription;
+        resolve(PlanAvailabilityService::class)->setAvailability($subscription->plan, false);
+        $subscription->planPrice->update(['per_user_monthly' => 999, 'per_user_yearly' => 9990]);
+        $this->put("http://127.0.0.1:8000/landlord/tenants/{$tenant->id}/subscription", [
+            'plan_price_id' => $subscription->plan_price_id, 'allocated_users' => 2,
+            'status' => 'active', 'starts_at' => $subscription->starts_at->toDateString(),
+            'expires_at' => now()->addYear()->toDateString(), 'administrative_reason' => 'Fictional legacy renewal',
+        ])->assertSessionHasNoErrors()->assertSessionHas('success');
+        $subscription->refresh();
+        $this->assertSame('29.00', $subscription->per_user_monthly);
+        $this->assertSame('58.00', $subscription->price_monthly);
+        $this->assertSame(2, $subscription->allocated_users);
+        $this->assertFalse($subscription->plan->fresh()->is_active);
+    }
+
+    public function test_legacy_switch_into_disabled_plan_is_rejected(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $tenant = $this->createTenantWithSubscription('legacy-disabled-switch', 'pending');
+        $target = Plan::where('slug', 'enterprise')->firstOrFail();
+        $targetPrice = $target->prices()->whereHas('country', fn ($query) => $query->where('code', 'AE'))->firstOrFail();
+        resolve(PlanAvailabilityService::class)->setAvailability($target, false);
+        $before = $tenant->subscription->getAttributes();
+        $this->put("http://127.0.0.1:8000/landlord/tenants/{$tenant->id}/subscription", [
+            'plan_price_id' => $targetPrice->id, 'allocated_users' => 1, 'status' => 'active',
+            'starts_at' => $tenant->subscription->starts_at->toDateString(),
+            'expires_at' => $tenant->subscription->expires_at->toDateString(),
+        ])->assertSessionHas('error');
+        $this->assertSame($before, $tenant->subscription->fresh()->getAttributes());
+    }
+
+    public function test_disabled_plan_pricing_stays_editable_without_enabling_it(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $plan = Plan::firstOrFail();
+        $country = Country::where('code', 'IN')->firstOrFail();
+        resolve(PlanAvailabilityService::class)->setAvailability($plan, false);
+        $this->put(route('landlord.plans.country-price.update', [$plan, $country]), [
+            'currency' => 'INR', 'per_user_monthly' => '82.00', 'per_user_yearly' => '820.00', 'trial_days' => 14,
+        ])->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertFalse($plan->fresh()->is_active);
+        $this->assertSame('82.00', $plan->priceForCountry($country)->per_user_monthly);
+    }
+
+    public function test_all_disabled_plans_block_new_registration_but_show_existing_expired_plan(): void
+    {
+        $tenant = $this->createTenantWithSubscription('disabled-expired-company', 'active');
+        $tenant->subscription->update(['status' => 'expired', 'expires_at' => now()->subDay()]);
+        Plan::query()->update(['is_active' => false]);
+        $this->actingAs($this->administrator, 'landlord')->get('http://127.0.0.1:8000/landlord/tenants/create')
+            ->assertRedirect(route('landlord.plans.index'))->assertSessionHas('error');
+        resolve(TenantService::class)->createDatabaseIfNotExists($tenant->database_name);
+        $this->get('http://disabled-expired-company.localhost:8000/workspace/expired')->assertOk()
+            ->assertSeeText('Starter Plan')->assertSeeText('Your existing agreement can still be renewed.')
+            ->assertDontSeeText('Professional Plan')->assertDontSeeText('Enterprise Plan');
+    }
+
+    public function test_render_plan_availability_for_visual_qa(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $this->createTenantWithSubscription('fictional-plan-style', 'active');
+        Plan::whereIn('slug', ['starter', 'enterprise'])->update(['is_active' => false]);
+        $country = Country::where('code', 'AE')->firstOrFail();
+        $response = $this->get(route('landlord.plans.index', ['country' => $country->id]))->assertOk()
+            ->assertSeeText('Disabled for new subscriptions')->assertSee('role="switch"', false)
+            ->assertSee('aria-checked="false"', false)->assertSee('aria-checked="true"', false)
+            ->assertDontSeeText('Disable plan')->assertDontSeeText('Enable plan');
+        $directory = storage_path('framework/testing/plan-availability-previews');
+        File::ensureDirectoryExists($directory);
+        $html = preg_replace('/action="[^"]*"/', 'action="#"', $response->getContent());
+        $html = preg_replace('/href="http:\/\/[^\"]*"/', 'href="#"', $html);
+        $html = str_replace('<body>', '<body><div class="alert alert-warning rounded-0 text-center mb-0">Visual QA — fictional isolated data. Submissions are disabled.</div>', $html);
+        $html = str_replace('</body>', '<script>document.addEventListener("submit", function(event) { event.preventDefault(); });</script></body>', $html);
+        file_put_contents($directory.'/plans.html', $html);
+    }
+
+    public function test_new_company_freezes_plan_features_at_registration(): void
+    {
+        $this->actingAs($this->administrator, 'landlord');
+        $plan = Plan::where('slug', 'starter')->firstOrFail();
+        $this->post('http://127.0.0.1:8000/landlord/tenants', $this->tenantPayload($plan, 'new-feature-agreement'))->assertSessionHas('success');
+        $tenant = Tenant::where('slug', 'new-feature-agreement')->firstOrFail();
+        $saved = $tenant->subscription->feature_snapshot;
+        $this->assertTrue($saved['employee_management']);
+        $this->assertFalse($saved['payroll_processing']);
+        $plan->update(['features' => ['employee_management' => false, 'payroll_processing' => true]]);
+        $this->assertSame($saved, $tenant->subscription->fresh()->feature_snapshot);
     }
 
     private function createTenantWithSubscription(string $slug, string $status): Tenant

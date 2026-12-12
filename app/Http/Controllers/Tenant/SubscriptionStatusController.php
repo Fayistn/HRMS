@@ -33,7 +33,7 @@ class SubscriptionStatusController extends Controller
             ->where('is_active', true)
             ->whereNotNull('per_user_monthly')
             ->whereNotNull('per_user_yearly')
-            ->whereHas('plan', fn ($query) => $query->where('is_active', true))
+            ->selectableFor($tenant->subscription)
             ->orderBy('plan_id')
             ->get();
 

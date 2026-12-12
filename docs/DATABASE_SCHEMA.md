@@ -1,8 +1,16 @@
+## Verified attendance additions — 17 October 2026
+
+Additive tenant migration `2026_10_17_000001_add_verified_attendance` adds nullable JSON `company_settings.attendance_policy`, `branches.attendance_verification` and `attendance_punches.verification`; new tables `attendance_arrangements`, `attendance_challenges`, `attendance_verification_attempts`, `attendance_corrections`. Arrangements/corrections have soft deletes, indexed employee/date lookup and explicit status documentation. Challenges are disposable, hashed, expiring single-use protocol records. No historical attendance/payroll backfill. See [Verified attendance](VERIFIED_ATTENDANCE.md).
+
 ## V1 additions — 18 September 2026
 
 The additive V1 migration adds company_settings, salary_revisions and payroll_adjustments; extends employees, payrolls, salary_slips, leave_requests and leave_balances. See [V1 schema and upgrade guide](V1.md#database-additions). Original databases have not yet been migrated. The older schema inventory below is historical where it differs.
 
 # Database Schema & Data Dictionary
+
+## Same-date salary events — 11 October 2026
+
+`2026_10_11_000001_allow_same_date_salary_revisions` replaces the unique employee/effective-date constraint with non-unique `salary_revisions_effective_lookup` on `(employee_id, effective_from, id)`. Each save appends a complete package. All salary and OT selectors resolve effective date first, then revision ID, so the latest saved entry wins a date tie. Existing rows, published snapshots and foreign keys are preserved. Rollback rejects duplicate historical dates rather than deleting rows. See [Same-date salary changes](SAME_DATE_SALARY_CHANGES.md).
 
 ## Schedule assignment removal — 30 September 2026
 
@@ -234,6 +242,7 @@ The simplification migration still clears obsolete `break_review_required` flags
 
 ### 6. `leave_types`, `leave_balances`, & `leave_requests`
 * `leave_types`: `id`, `name` (Annual, Sick, Casual, Maternity, Paternity, Unpaid), `days_per_year`, `is_paid`, `requires_proof`.
+  - `requires_proof` retains its legacy database name. From 13 October 2026, true means a supporting document is recommended and missing proof should show a reminder; it does not make attachments mandatory for submission or approval. No column or stored flag changes are required.
 * `leave_balances`: `id`, `employee_id`, `leave_type_id`, `year`, `allocated_days`, `used_days`, `pending_days`.
 * `leave_requests`: `id`, `employee_id`, `leave_type_id`, `start_date`, `end_date`, `total_days`, `reason`, `document_path`, `status` (`pending`, `approved`, `rejected`, `cancelled`), `approved_by`, `actioned_at`, `admin_remarks`.
 
@@ -262,3 +271,27 @@ Landlord now has platform_cache (key/value/expiration), platform_cache_locks (ke
 ## Overtime pay — 10 October 2026
 
 Nullable `salary_revisions.overtime_policy` JSON stores `{enabled, hourly_rate}` independently of monthly components. Attendance adds nullable `overtime_context` JSON, `confirmed_overtime_minutes` unsigned integer, `overtime_review_context` JSON, `overtime_reviewed_by` user foreign key, `overtime_reviewed_at` timestamp and `overtime_review_reason` (500 characters). NULL confirmed minutes means unreviewed; zero is an explicit HR decision. Payroll daily inputs include OT contexts, rate/minutes/reviewer data; earnings_breakdown contains `overtime_pay`. No old slip totals or salary rates are backfilled. See OVERTIME_PAY.md.
+
+Percentage OT (11 October 2026): new salary revisions store `{enabled, rate_method: percentage, rate_basis: calendar_schedule, percentage}`. Daily OT context snapshots resolved `basic_monthly_salary`, `calendar_days`, exact `standard_day_minutes`, `schedule_id`, `base_monthly_hours`, `basic_hourly_rate` and `hourly_rate` alongside that rule. The previous company `overtime_monthly_hours` setting is obsolete, ignored and removed on the next settings save. Earlier percentage revisions without the automatic `rate_basis` retain their explicit basis and saved hourly rate. Fixed policies retain their existing shape. No additional columns, migration or historical backfill are required. See OVERTIME_PERCENTAGE.md.
+# Continuous overnight attendance (11 October 2026)
+
+Migration `2026_10_11_120000_add_overnight_attendance_fields` adds nullable `work_schedules.ends_next_day` and nullable attendance `clock_out_date` (date), `attendance_timezone` (100-character IANA name), `clock_in_at_utc` and `clock_out_at_utc` (UTC datetimes). `date` remains the local starting date and retains the existing employee/date uniqueness. No rows, payroll totals or historical snapshots are backfilled. Daily payroll inputs, OT confirmations and break request snapshots include the new metadata when present; legacy review contexts keep their original structure. See [OVERNIGHT_ATTENDANCE.md](OVERNIGHT_ATTENDANCE.md).
+
+
+### Company time format (11 October 2026)
+
+company_settings.time_format: nullable VARCHAR(2), default '12'; allowed values '12' (AM/PM) or '24'. Added by 2026_10_11_160000_add_company_time_format through tenant migrations. A null or un-migrated legacy display reads as AM/PM. This field is separate from payroll_policy, and is not a payroll calculation input. No attendance or salary backfill.
+
+## Subscription billing and administration accounts (2026-10-17)
+
+Landlord money columns in plan_prices, subscriptions and invoices widen to DECIMAL(13,3), preserving old numeric values. Billing model casts retain INR 2-place/BHD 3-place precision. New landlord tables: billing_country_settings (country readiness, private receiving settings, nullable tax), subscription_payment_submissions (tenant/user identity, amount/currency/reference/private receipt/reviewer), subscription_payments (unique invoice, submission and verified reference), subscription_periods (paid period and saved agreement), subscription_changes (pending/funded/applied/cancelled commercial changes and fulfilled_invoice_id) and billing_events (append-only scoped audit/reminder keys). Existing invoices gain nullable subscription_id, request_key, billing_snapshot, billing_state and applied_at plus is_test=false. Existing subscriptions gain nullable managed/cycle/period/grace/cancellation/extension/feature fields.
+
+Tenant migration adds nullable leave_requests.reviewed_by_user_id and the manage_billing/manage_administration_accounts permissions. Payroll reuses existing prepared_by_user_id/approved_by_user_id/paid_by_user_id. No payroll monetary schema is changed. Financial ledger tables are deliberate append-only exceptions to soft deletion. Both new migrations refuse automatic rollback to preserve financial/approval history. See SUBSCRIPTION_BILLING.md.
+# Plan availability semantics — 18 October 2026
+
+No new columns or migration. Existing landlord `plans.is_active` means availability for new subscriptions and new switches into the plan. It does not invalidate linked subscriptions. Availability transitions append `billing_events.kind = plan_availability_changed` with plan/actor and old/new state. Subscription, country-price and financial snapshots remain unchanged. See [Plan availability](PLAN_AVAILABILITY.md).
+
+
+## Plan feature catalogue (18 October 2026)
+
+The existing JSON fields plans.features and subscriptions.feature_snapshot are reused for plan feature management. New registrations save an explicit feature snapshot; existing agreements and issued billing records are not backfilled. Plan feature changes are recorded in billing_events as plan_features_changed with actor and before/after data. No schema migration. See [Plan features](PLAN_FEATURES.md).

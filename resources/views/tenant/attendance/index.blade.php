@@ -36,9 +36,9 @@
                 @elseif(!$todayRecord->clock_out)
                     <div class="text-md-end">
                         <span class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-25 d-block mb-1">
-                            <i class="bi bi-check-circle me-1"></i> Clocked In at {{ \Carbon\Carbon::parse($todayRecord->clock_in)->format('h:i A') }}
+                            <i class="bi bi-check-circle me-1"></i> Clocked In at {{ \Carbon\Carbon::parse($todayRecord->clock_in)->format(\App\Support\CompanyTime::pattern()) }}
                         </span>
-                        <small class="text-muted">{{ $todayRecord->status_label }}</small>
+                        <small class="text-muted">Shift started {{ $todayRecord->date->format('d M Y') }} · {{ $todayRecord->status_label }}</small>
                     </div>
                     <form method="POST" action="{{ route('tenant.attendance.clockOut') }}">
                         @csrf
@@ -51,7 +51,7 @@
                         <span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25 d-block mb-1">
                             <i class="bi bi-clock-fill me-1"></i> Shift Completed
                         </span>
-                        <small class="text-muted">Worked: {{ $todayRecord->formatted_total_hours }} ({{ \Carbon\Carbon::parse($todayRecord->clock_in)->format('h:i A') }} - {{ \Carbon\Carbon::parse($todayRecord->clock_out)->format('h:i A') }})</small>
+                        <small class="text-muted">Worked: {{ $todayRecord->formatted_total_hours }} ({{ \Carbon\Carbon::parse($todayRecord->clock_in)->format(\App\Support\CompanyTime::pattern()) }} - {{ \Carbon\Carbon::parse($todayRecord->clock_out)->format(\App\Support\CompanyTime::pattern()) }})</small>
                     </div>
                     <button class="btn btn-secondary px-3 py-2 disabled" disabled>
                         <i class="bi bi-check2-all me-1"></i> Completed Today
@@ -67,49 +67,54 @@
     @include('tenant.attendance.partials.personal-summary')
 @else
 <!-- Daily Summary KPI Cards -->
-<div class="row g-3 mb-4">
+<div id="dailyAttendanceSummary" class="row g-3 mb-4">
     <div class="col-6 col-md-4 col-xl-2">
         <div class="card-custom text-center p-3 h-100">
             <span class="text-secondary small fw-semibold">Active Staff</span>
-            <h3 class="fw-bold text-dark mb-0 mt-1">{{ $stats['total_active'] }}</h3>
+            <h3 class="fw-bold text-dark mb-0 mt-1" data-summary-field="total-active">{{ $stats['total_active'] }}</h3>
             <span class="text-muted small">Total</span>
         </div>
     </div>
     <div class="col-6 col-md-4 col-xl-2">
         <div class="card-custom text-center p-3 h-100 border-start border-success border-3">
-            <span class="text-success small fw-semibold">Present Total</span>
-            <h3 class="fw-bold text-success mb-0 mt-1">{{ $stats['present_total'] }}</h3>
-            <span class="text-muted small">On Duty ({{ $stats['total_active'] > 0 ? round(($stats['present_total'] / $stats['total_active']) * 100) : 0 }}%)</span>
+            <span class="text-success small fw-semibold">Present</span>
+            <h3 class="fw-bold text-success mb-0 mt-1" data-summary-field="present">{{ $stats['present'] }}</h3>
+            <span class="text-muted small">Excludes late arrivals and half-days</span>
         </div>
     </div>
     <div class="col-6 col-md-4 col-xl-2">
         <div class="card-custom text-center p-3 h-100 border-start border-warning border-3">
             <span class="text-warning small fw-semibold">Late Arrivals</span>
-            <h3 class="fw-bold text-warning mb-0 mt-1">{{ $stats['late'] }}</h3>
-            <span class="text-muted small">> 09:15 AM</span>
+            <h3 class="fw-bold text-warning mb-0 mt-1" data-summary-field="late">{{ $stats['late'] }}</h3>
+            <span class="text-muted small">After schedule grace period</span>
         </div>
     </div>
     <div class="col-6 col-md-4 col-xl-2">
         <div class="card-custom text-center p-3 h-100 border-start border-info border-3">
             <span class="text-info small fw-semibold">Half Day</span>
-            <h3 class="fw-bold text-info mb-0 mt-1">{{ $stats['half_day'] }}</h3>
+            <h3 class="fw-bold text-info mb-0 mt-1" data-summary-field="half-day">{{ $stats['half_day'] }}</h3>
             <span class="text-muted small">Based on work schedule</span>
         </div>
     </div>
     <div class="col-6 col-md-4 col-xl-2">
         <div class="card-custom text-center p-3 h-100 border-start border-danger border-3">
             <span class="text-danger small fw-semibold">Absent</span>
-            <h3 class="fw-bold text-danger mb-0 mt-1">{{ $stats['absent'] }}</h3>
-            <span class="text-muted small">No Record</span>
+            <h3 class="fw-bold text-danger mb-0 mt-1" data-summary-field="absent">{{ $stats['absent'] }}</h3>
+            <span class="text-muted small">Marked absent or no record</span>
         </div>
     </div>
     <div class="col-6 col-md-4 col-xl-2">
         <div class="card-custom text-center p-3 h-100 border-start border-primary border-3">
             <span class="text-primary small fw-semibold">On Leave</span>
-            <h3 class="fw-bold text-primary mb-0 mt-1">{{ $stats['on_leave'] }}</h3>
+            <h3 class="fw-bold text-primary mb-0 mt-1" data-summary-field="on-leave">{{ $stats['on_leave'] }}</h3>
             <span class="text-muted small">Approved</span>
         </div>
     </div>
+    @if($stats['holiday'] > 0)
+    <div class="col-12 small text-muted">
+        Recorded as holiday: <strong data-summary-field="holiday">{{ $stats['holiday'] }}</strong>
+    </div>
+    @endif
 </div>
 @endif
 
@@ -240,7 +245,7 @@
                     <td>
                         @if($att && $att->clock_in)
                             <div class="fw-semibold text-dark">
-                                {{ \Carbon\Carbon::parse($att->clock_in)->format('h:i A') }}
+                                {{ \Carbon\Carbon::parse($att->clock_in)->format(\App\Support\CompanyTime::pattern()) }}
                             </div>
                             @if($att->clock_in_ip)
                                 <small class="text-muted d-block font-monospace" style="font-size: 0.75rem;">
@@ -254,7 +259,8 @@
                     <td>
                         @if($att && $att->clock_out)
                             <div class="fw-semibold text-dark">
-                                {{ \Carbon\Carbon::parse($att->clock_out)->format('h:i A') }}
+                                {{ \Carbon\Carbon::parse($att->clock_out)->format(\App\Support\CompanyTime::pattern()) }}
+                                @if($att->clock_out_date && !$att->clock_out_date->isSameDay($att->date))<small class="d-block text-muted">{{ $att->clock_out_date->format('d M') }} · next day</small>@endif
                             </div>
                         @else
                             <span class="text-muted">—</span>
@@ -288,6 +294,9 @@
                     </td>
                     <td class="text-end">
                         <div class="btn-group">
+                            @if($att && (auth()->user()->hasPermission('manage_attendance') || (auth()->user()->hasPermission('view_own_attendance') && auth()->user()->employee_id === $att->employee_id)))
+                                <a class="btn btn-sm btn-outline-secondary" href="{{ route('tenant.attendance.verification', $att) }}" aria-label="View attendance verification" title="Attendance verification"><i class="bi bi-shield-check"></i></a>
+                            @endif
                             @if($att && auth()->user()->hasPermission('view_own_attendance') && auth()->user()->employee_id === $att->employee_id && $att->clock_in && $att->clock_out && ($att->break_minutes ?? 0) > 0 && !$att->is_finalized && in_array($att->status, ['present', 'late', 'half_day'], true))
                                 <button type="button" class="btn btn-sm btn-outline-primary" data-bs-toggle="modal" data-bs-target="#requestBreakModal"
                                     data-url="{{ route('tenant.attendance.breakRequests.store', $att) }}" data-attendance-id="{{ $att->id }}"
@@ -305,6 +314,7 @@
                                     data-employee-id="{{ $employee->id }}"
                                     data-date="{{ $date }}"
                                     data-in="{{ $att->clock_in ? \Carbon\Carbon::parse($att->clock_in)->format('H:i') : '' }}"
+                                    data-out-date="{{ $att->clock_out_date?->toDateString() ?? $att->date->toDateString() }}"
                                     data-out="{{ $att->clock_out ? \Carbon\Carbon::parse($att->clock_out)->format('H:i') : '' }}"
                                     data-status="{{ $att->status }}"
                                     data-notes="{{ $att->notes }}"
@@ -364,7 +374,6 @@
             <input type="hidden" name="attendance_form" value="edit">
             <input type="hidden" name="attendance_id" value="{{ $retryAttendance?->id }}">
             <input type="hidden" name="employee_id" value="{{ $retryAttendance?->employee_id }}">
-            <input type="hidden" name="date" value="{{ $retryAttendance?->date->toDateString() }}">
             <div class="modal-header">
                 <h5 class="modal-title fw-bold" id="editAttendanceModalLabel">Edit Attendance Record</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
@@ -374,14 +383,27 @@
                     <label class="form-label text-muted small mb-0">Employee</label>
                     <div class="fw-bold fs-6 text-dark" id="editEmployeeName">{{ $retryAttendance?->employee->full_name ?? '—' }}</div>
                 </div>
-                <div class="row g-2 mb-3">
+                <div class="row g-2 mb-3 align-items-end">
                     <div class="col-6">
-                        <label class="form-label fw-semibold">Clock In Time</label>
-                        <input type="time" name="clock_in" id="editClockIn" class="form-control" value="{{ $retryAttendance ? old('clock_in') : '' }}">
+                        <label for="editClockInDate" class="form-label fw-semibold">Clock-in date</label>
+                        <input type="date" name="date" id="editClockInDate" class="form-control" value="{{ $retryAttendance?->date->toDateString() }}" readonly>
                     </div>
                     <div class="col-6">
-                        <label class="form-label fw-semibold">Clock Out Time</label>
-                        <input type="time" name="clock_out" id="editClockOut" class="form-control" value="{{ $retryAttendance ? old('clock_out') : '' }}">
+                        <label for="editClockIn-display" class="form-label fw-semibold">{{ \App\Support\CompanyTime::inputLabel('Clock in') }}</label>
+                        @include('tenant.partials.time-input', ['id' => 'editClockIn', 'name' => 'clock_in', 'label' => 'Clock in', 'value' => $retryAttendance ? old('clock_in') : '', 'retainInput' => (bool) $retryAttendance])
+                    </div>
+                </div>
+                <div class="row g-2 mb-3 align-items-end">
+                    <div class="col-6">
+                        <label for="editClockOutDate" class="form-label fw-semibold">Clock-out date</label>
+                        <input type="date" name="clock_out_date" id="editClockOutDate" class="form-control" value="{{ $retryAttendance ? old('clock_out_date', $retryAttendance->clock_out_date?->toDateString() ?? $retryAttendance->date->toDateString()) : '' }}">
+                    </div>
+                    <div class="col-6">
+                        <label for="editClockOut-display" class="form-label fw-semibold">{{ \App\Support\CompanyTime::inputLabel('Clock out') }}</label>
+                        @include('tenant.partials.time-input', ['id' => 'editClockOut', 'name' => 'clock_out', 'label' => 'Clock out', 'value' => $retryAttendance ? old('clock_out') : '', 'retainInput' => (bool) $retryAttendance])
+                    </div>
+                    <div class="col-12">
+                        <div class="form-text mt-0">Same date or next day. Attendance belongs to the starting date.</div>
                     </div>
                 </div>
                 <div class="mb-3">
@@ -400,6 +422,7 @@
                 @include('tenant.attendance.partials.manual-review', ['reviewKey' => 'edit', 'retainInput' => (bool) $retryAttendance, 'savedReason' => $savedExceptionReasons[$retryAttendance?->id] ?? ''])
             </div>
             <div class="modal-footer">
+                @include('tenant.attendance.partials.manual-time-summary')
                 <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancel</button>
                 <button type="submit" class="btn btn-primary">Update Record</button>
             </div>
@@ -437,15 +460,7 @@
     $(document).ready(function() {
         // 1. Live Digital Clock
         function updateDigitalClock() {
-            const now = new Date();
-            let hours = now.getHours();
-            const minutes = String(now.getMinutes()).padStart(2, '0');
-            const seconds = String(now.getSeconds()).padStart(2, '0');
-            const ampm = hours >= 12 ? 'PM' : 'AM';
-            hours = hours % 12;
-            hours = hours ? hours : 12;
-            const formattedHours = String(hours).padStart(2, '0');
-            $('#liveDigitalClock').text(`${formattedHours}:${minutes}:${seconds} ${ampm}`);
+            $('#liveDigitalClock').text(CompanyClock.live(new Date(), @json(\App\Support\CompanyTime::mode()), @json(request()->attributes->get('tenant')?->timezone ?? config('app.timezone'))));
         }
         setInterval(updateDigitalClock, 1000);
         updateDigitalClock();
@@ -491,6 +506,7 @@
             modal.find('#editEmployeeName').text(employee);
             modal.find('#editClockIn').val(clockIn);
             modal.find('#editClockOut').val(clockOut);
+            modal.find('#editClockOutDate').val(button.attr('data-out-date'));
             modal.find('#editStatus').val(status);
             modal.find('#editNotes').val(notes);
             modal.find('[name="break_minutes"]').val(button.attr('data-break-minutes'));

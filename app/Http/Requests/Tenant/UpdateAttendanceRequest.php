@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Tenant;
 
+use App\Support\CompanyTime;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 class UpdateAttendanceRequest extends FormRequest
 {
+    protected function prepareForValidation(): void
+    {
+        CompanyTime::normalizeInputs($this, ['clock_in', 'clock_out']);
+    }
+
     /**
      * Determine if the user is authorized to make this request.
      */
@@ -26,7 +32,8 @@ class UpdateAttendanceRequest extends FormRequest
     {
         return [
             'clock_in' => ['nullable', 'date_format:H:i,H:i:s'],
-            'clock_out' => ['nullable', 'date_format:H:i,H:i:s', 'after:clock_in'],
+            'clock_out_date' => ['nullable', 'date_format:Y-m-d'],
+            'clock_out' => ['nullable', 'date_format:H:i,H:i:s'],
             'status' => ['required', Rule::in(['present', 'late', 'half_day', 'absent', 'on_leave', 'holiday'])],
             'notes' => ['nullable', 'string', 'max:500'],
             'break_minutes' => ['nullable', 'integer', 'between:0,1440'],

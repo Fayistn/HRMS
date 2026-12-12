@@ -11,9 +11,12 @@ use App\Models\Tenant\AttendanceBreakRequest;
 use App\Models\Tenant\AuditLog;
 use App\Models\Tenant\CompanySetting;
 use App\Models\Tenant\Employee;
+use App\Models\Tenant\EmployeeWorkSchedule;
 use App\Models\Tenant\LeaveRequest;
 use App\Models\Tenant\LeaveType;
+use App\Models\Tenant\Payroll;
 use App\Models\Tenant\PayrollAdjustment;
+use App\Models\Tenant\Permission;
 use App\Models\Tenant\Role;
 use App\Models\Tenant\SalaryRevision;
 use App\Models\Tenant\SalarySlip;
@@ -21,6 +24,7 @@ use App\Models\Tenant\User;
 use App\Models\Tenant\WorkSchedule;
 use App\Services\Tenant\AttendanceService;
 use App\Services\Tenant\CompanyCalendar;
+use App\Services\Tenant\OvertimeRate;
 use App\Services\Tenant\OvertimeService;
 use App\Services\Tenant\PayrollService;
 use App\Services\Tenant\SalaryBreakdownService;
@@ -65,6 +69,222 @@ class OvertimePayrollTest extends TestCase
     {
         resolve(TenantService::class)->deleteTestingTenantDatabase($this->tenant);
         parent::tearDown();
+    }
+
+    private function percentageRate(string $date = '2026-08-02', string $basic = '18000.00', string $percentage = '150.00'): void
+    {
+        $this->put('http://otcorp.localhost:8000/salary-structures/'.$this->employee->id, [
+            'basic_salary' => $basic, 'housing_allowance' => '3000.00', 'effective_from' => $date, 'reason' => 'Reviewed percentage OT',
+            'overtime_enabled' => 1, 'overtime_rate_method' => 'percentage', 'overtime_percentage' => $percentage,
+            'overtime_hourly_rate' => '999.99',
+        ])->assertSessionHasNoErrors()->assertSessionHas('success');
+    }
+
+    public function test_percentage_ot_is_visible_calculated_server_side_and_paid(): void
+    {
+        $salaryPage = $this->get('http://otcorp.localhost:8000/employees/salary-benefits')->assertOk()
+            ->assertSee('Percentage of basic hourly pay')->assertSee('Basic hourly pay')->assertSee('Calculated OT rate per hour')->assertDontSee('Monthly hours for OT');
+        $previewDir = getenv('HRMS_OT_PREVIEW_DIR');
+        if ($previewDir && is_dir($previewDir)) {
+            file_put_contents($previewDir.'/automatic-ot-form.html', $salaryPage->getContent());
+        }
+        $this->percentageRate();
+        $policy = SalaryRevision::whereDate('effective_from', '2026-08-02')->firstOrFail()->overtime_policy;
+        $this->assertSame(['enabled' => true, 'rate_method' => 'percentage', 'rate_basis' => 'calendar_schedule', 'percentage' => '150.00'], $policy);
+        $record = $this->work();
+        $preview = resolve(OvertimeService::class)->preview($record);
+        $this->assertSame('108.87', $preview['hourly_rate']);
+        $this->assertSame('72.58', $preview['context']['salary']['policy']['basic_hourly_rate']);
+        $this->confirm($record);
+        $slip = $this->slip();
+        $this->assertSame('163.31', $slip->earnings_breakdown['overtime_pay']);
+        $this->assertSame('21163.31', $slip->net_salary);
+        $this->assertSame([], resolve(SalaryBreakdownService::class)->explain($slip)['warnings']);
+        $page = $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()->assertSee('150.00%')->assertSee('31 calendar days')->assertSee('8h scheduled work per day')->assertSee('INR 163.31');
+        if ($previewDir && is_dir($previewDir)) {
+            file_put_contents($previewDir.'/automatic-ot-calculation.html', $page->getContent());
+        }
+        resolve(PayrollService::class)->approvePayroll($slip->payroll, $this->employee);
+        $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/print')->assertOk()->assertSee('163.31');
+        $user = $this->admin->replicate();
+        $user->id = $this->admin->id;
+        $user->role_id = Role::where('name', 'Employee')->firstOrFail()->id;
+        $user->unsetRelation('role');
+        $this->actingAs($user);
+        $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()->assertSee('163.31');
+    }
+
+    public function test_percentage_ot_requires_valid_schedule_and_positive_basic_salary(): void
+    {
+        $data = ['basic_salary' => '18000', 'effective_from' => '2026-08-02', 'reason' => 'Percentage setup',
+            'overtime_enabled' => 1, 'overtime_rate_method' => 'percentage', 'overtime_percentage' => '150'];
+        $url = 'http://otcorp.localhost:8000/salary-structures/'.$this->employee->id;
+        $this->put($url, array_replace($data, ['basic_salary' => '0']))->assertSessionHas('error');
+        foreach (['0', '-1', '1000.01', '150.123', null] as $value) {
+            $this->put($url, array_replace($data, ['overtime_percentage' => $value]))->assertSessionHasErrors('overtime_percentage');
+        }
+        WorkSchedule::query()->update(['is_active' => false]);
+        $this->put($url, $data)->assertSessionHas('error');
+        $this->assertFalse(SalaryRevision::whereDate('effective_from', '2026-08-02')->exists());
+        $this->get('http://otcorp.localhost:8000/salary-structures/'.$this->employee->id.'/overtime-schedule?date=2026-08-02')->assertStatus(422);
+    }
+
+    public function test_percentage_schedule_change_invalidates_confirmation_and_draft(): void
+    {
+        $this->percentageRate();
+        $record = $this->work();
+        $this->confirm($record);
+        $slip = $this->slip();
+        WorkSchedule::where('is_default', true)->firstOrFail()->update(['standard_day_minutes' => 420]);
+        $preview = resolve(OvertimeService::class)->preview($record->fresh());
+        $this->assertFalse($preview['review_valid']);
+        $this->assertTrue($preview['needs_review']);
+        $this->assertSame('124.42', $preview['hourly_rate']);
+        $this->post('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('error');
+        $this->confirm($record);
+        $slip->refresh()->load('payroll');
+        $this->assertSame('186.63', $slip->earnings_breakdown['overtime_pay']);
+        // Use the same tenant middleware/timezone as confirmation and actual web approval.
+        $this->post('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('success');
+        $this->assertSame('approved', $slip->payroll->fresh()->status);
+    }
+
+    public function test_percentage_salary_changes_and_published_history_are_saved(): void
+    {
+        $this->percentageRate();
+        $this->percentageRate('2026-08-16', '24000');
+        $first = $this->work();
+        $this->confirm($first);
+        $this->confirm($this->work('2026-08-17'));
+        $slip = $this->slip();
+        $this->assertSame('381.05', $slip->earnings_breakdown['overtime_pay']);
+        $before = resolve(SalaryBreakdownService::class)->explain($slip);
+        $this->assertCount(2, $before['ot_groups']);
+        $this->assertSame([], $before['warnings']);
+        $this->assertSame('145.16', $before['ot_groups'][1]['rate']);
+        resolve(PayrollService::class)->approvePayroll($slip->payroll, $this->employee);
+        WorkSchedule::where('is_default', true)->firstOrFail()->update(['standard_day_minutes' => 420]);
+        $this->percentageRate('2026-09-01', '30000');
+        $auditCount = AuditLog::count();
+        $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()->assertSee('8h scheduled work per day');
+        $this->assertSame($before, resolve(SalaryBreakdownService::class)->explain($slip->fresh()->load('payroll')));
+        $this->assertSame('108.87', resolve(OvertimeService::class)->preview($first->fresh())['hourly_rate']);
+        $this->assertSame($auditCount, AuditLog::count());
+    }
+
+    public function test_legacy_percentage_revisions_keep_their_saved_rate_and_basis(): void
+    {
+        $this->rate('2026-08-02', '112.50');
+        SalaryRevision::whereDate('effective_from', '2026-08-02')->update(['overtime_policy' => ['enabled' => true] + resolve(OvertimeRate::class)->percentage('18000', '240', '150')]);
+        $record = $this->work();
+        $this->confirm($record);
+        CompanySetting::findOrFail(1)->update(['payroll_policy' => ['unpaid_basis' => 'basic', 'unpaid_divisor' => 'fixed_30', 'overtime_monthly_hours' => '200']]);
+        $this->assertSame('112.50', resolve(OvertimeService::class)->preview($record->fresh())['hourly_rate']);
+        $this->assertTrue(resolve(OvertimeService::class)->preview($record->fresh())['review_valid']);
+        $slip = $this->slip();
+        $this->assertSame('168.75', $slip->earnings_breakdown['overtime_pay']);
+        $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()->assertSee('240.00 monthly hours');
+    }
+
+    public function test_percentage_schedule_preview_is_read_only_and_stale_forms_and_employee_access_are_rejected(): void
+    {
+        $url = 'http://otcorp.localhost:8000/salary-structures/'.$this->employee->id;
+        $audits = AuditLog::count();
+        $preview = $this->get($url.'/overtime-schedule?date=2026-09-02')->assertOk()->assertJsonPath('calendar_days', 30)->assertJsonPath('standard_day_minutes', 480)->json();
+        $this->assertSame($audits, AuditLog::count());
+        $data = ['basic_salary' => '18000', 'effective_from' => '2026-09-02', 'reason' => 'Reviewed percentage OT',
+            'overtime_enabled' => 1, 'overtime_rate_method' => 'percentage', 'overtime_percentage' => '150', 'overtime_schedule_token' => $preview['schedule_token']];
+        WorkSchedule::where('is_default', true)->firstOrFail()->update(['standard_day_minutes' => 420]);
+        $this->put($url, $data)->assertSessionHas('error');
+        $this->assertFalse(SalaryRevision::whereDate('effective_from', '2026-09-02')->exists());
+        $preview = $this->get($url.'/overtime-schedule?date=2026-09-02')->assertOk()->json();
+        $this->put($url, array_replace($data, ['overtime_schedule_token' => $preview['schedule_token']]))->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->get('http://otcorp.localhost:8000/settings/company')->assertOk()->assertDontSee('Monthly hours for OT');
+        $user = $this->admin->replicate();
+        $user->id = $this->admin->id;
+        $user->role_id = Role::where('name', 'Employee')->firstOrFail()->id;
+        $user->unsetRelation('role');
+        $this->actingAs($user);
+        $this->get($url.'/overtime-schedule?date=2026-09-02')->assertForbidden();
+        $this->put($url, $data)->assertForbidden();
+        $this->get('http://otcorp.localhost:8000/employees/salary-benefits')->assertForbidden();
+    }
+
+    public function test_percentage_rate_uses_the_assigned_schedule_on_each_date(): void
+    {
+        $this->percentageRate();
+        $schedule = WorkSchedule::create(['name' => 'Seven-hour day', 'shift_start' => '09:00', 'shift_end' => '17:00',
+            'working_days' => [1, 2, 3, 4, 5], 'grace_minutes' => 10, 'unpaid_break_minutes' => 60, 'standard_day_minutes' => 420,
+            'half_day_minutes' => 210, 'overtime_after_minutes' => 420, 'is_default' => false, 'is_active' => true]);
+        EmployeeWorkSchedule::create(['employee_id' => $this->employee->id, 'work_schedule_id' => $schedule->id, 'effective_from' => '2026-08-16']);
+        $first = $this->work();
+        $second = $this->work('2026-08-17', '18:30');
+        $this->assertSame('108.87', resolve(OvertimeService::class)->preview($first)['hourly_rate']);
+        $this->assertSame('124.42', resolve(OvertimeService::class)->preview($second)['hourly_rate']);
+        $this->assertSame(90, resolve(OvertimeService::class)->preview($second)['eligible_minutes']);
+        $this->confirm($first);
+        $this->confirm($second);
+        $data = resolve(SalaryBreakdownService::class)->explain($this->slip());
+        $this->assertCount(2, $data['ot_groups']);
+        $this->assertSame('349.94', $data['ot_pay']);
+    }
+
+    public function test_percentage_missing_schedule_and_zero_standard_minutes_block_confirmation(): void
+    {
+        $this->percentageRate();
+        $record = $this->work();
+        $this->confirm($record);
+        WorkSchedule::query()->update(['is_active' => false]);
+        $preview = resolve(OvertimeService::class)->preview($record->fresh());
+        $this->assertNotNull($preview['error']);
+        $this->assertFalse($preview['review_valid']);
+        $this->assertSame(0, $preview['payable_minutes']);
+        $this->assertNotEmpty($this->slip()->payroll->review_issues);
+        WorkSchedule::query()->update(['is_active' => true, 'standard_day_minutes' => 0]);
+        $this->assertNotNull(resolve(OvertimeService::class)->preview($record->fresh())['error']);
+    }
+
+    public function test_percentage_pay_aggregates_minutes_before_rounding(): void
+    {
+        $this->percentageRate();
+        $this->confirm($this->work('2026-08-10', '18:01'));
+        $this->confirm($this->work('2026-08-11', '18:01'));
+        $this->assertSame('3.63', $this->slip()->earnings_breakdown['overtime_pay']);
+    }
+
+    public static function automaticMonths(): array
+    {
+        return [[2026, 2, 28, '120.54', '180.81'], [2024, 2, 29, '116.38', '174.57'],
+            [2026, 4, 30, '112.50', '168.75'], [2026, 7, 31, '108.87', '163.31']];
+    }
+
+    #[DataProvider('automaticMonths')]
+    public function test_percentage_payroll_uses_historical_month_length(int $year, int $month, int $days, string $rate, string $pay): void
+    {
+        $this->employee->update(['joining_date' => '2024-01-01']);
+        $start = Carbon::create($year, $month, 1);
+        $this->percentageRate($start->toDateString());
+        $settings = CompanySetting::findOrFail(1);
+        $settings->update(['holidays' => []]);
+        $workingDates = [];
+        foreach (CarbonPeriod::create($start, $start->copy()->endOfMonth()) as $day) {
+            $date = $day->toDateString();
+            $working = resolve(CompanyCalendar::class)->isWorkingDay($this->employee->id, $date, $settings);
+            Attendance::create(['employee_id' => $this->employee->id, 'date' => $date, 'status' => $working ? 'present' : 'holiday',
+                'clock_in' => $working ? '09:00' : null, 'clock_out' => $working ? '18:00' : null,
+                'worked_minutes' => $working ? 480 : null, 'break_minutes' => $working ? 60 : null]);
+            if ($working) {
+                $workingDates[] = $date;
+            }
+        }
+        $record = $this->work($workingDates[0]);
+        $this->assertSame($rate, resolve(OvertimeService::class)->preview($record)['hourly_rate']);
+        $this->confirm($record);
+        $payroll = resolve(PayrollService::class)->generateMonthlyPayroll($month, $year, $this->employee);
+        $slip = $payroll->salarySlips()->firstOrFail()->load('payroll');
+        $this->assertSame($pay, $slip->earnings_breakdown['overtime_pay']);
+        $this->assertSame([], $payroll->review_issues);
+        $this->assertSame($days, resolve(SalaryBreakdownService::class)->explain($slip)['ot_groups'][0]['rate_details']['calendar_days']);
     }
 
     private function rate(string $date, string $rate, bool $enabled = true): void
@@ -116,8 +336,25 @@ class OvertimePayrollTest extends TestCase
         $data = resolve(SalaryBreakdownService::class)->explain($slip);
         $this->assertSame(90, $data['ot_minutes']);
         $this->assertSame('600.00', $data['rate_groups'][0]['daily_rate']);
+        $days = collect($data['days'])->keyBy('date');
+        $this->assertSame('225.00', $days['2026-08-10']['ot_earning']);
+        $this->assertSame('580.65', $days['2026-08-10']['basic_earning']);
+        $this->assertSame('16200.00', $data['daily_basic_total']);
+        $this->assertSame('3000.00', $data['daily_salary_summary']['monthly_allowances']);
+        $this->assertSame('0.00', $data['daily_salary_summary']['allowance_deduction']);
+        $this->assertTrue($data['daily_salary_summary']['can_reconcile_net']);
         $this->assertSame([], $data['warnings']);
         $breakdownPage = $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()->assertSee('600.00')->assertSee('per day')->assertSee('90 minutes')->assertSee('INR 225.00');
+        $document = new \DOMDocument;
+        @$document->loadHTML($breakdownPage->getContent());
+        $xpath = new \DOMXPath($document);
+        $this->assertSame('INR 150.00', trim($xpath->query('//*[@data-ot-rate]')->item(0)->textContent));
+        $this->assertSame('1h30m', trim($xpath->query('//*[@data-ot-minutes]')->item(0)->textContent));
+        $this->assertSame('INR 225.00', trim($xpath->query('//*[@data-ot-contribution]')->item(0)->textContent));
+        $this->assertSame('INR 225.00', trim($xpath->query('//*[@data-ot-total]')->item(0)->textContent));
+        $this->assertSame('225.00', $xpath->query('//tr[@data-date="2026-08-10"]//*[@data-daily-ot]')->item(0)->getAttribute('data-daily-ot'));
+        $this->assertSame(1, $xpath->query('//tr[@data-date="2026-08-10"]//*[@data-daily-ot]//i[contains(@class,"bi-lightning-charge")]')->length);
+        $breakdownPage->assertSee('1. Find the daily salary')->assertSee('2. Apply unpaid days');
         // Optional rendered fixtures for desktop/mobile verification without altering a real company.
         $previewDir = getenv('HRMS_OT_PREVIEW_DIR');
         if ($previewDir && is_dir($previewDir)) {
@@ -141,12 +378,25 @@ class OvertimePayrollTest extends TestCase
         $slip = $this->slip();
         $this->assertNotEmpty($slip->payroll->review_issues);
         $this->assertSame('0.00', $slip->earnings_breakdown['overtime_pay']);
+        $this->assertSame(1, resolve(SalaryBreakdownService::class)->explain($slip)['ot_review_days']);
+        $pendingDay = collect(resolve(SalaryBreakdownService::class)->explain($slip)['days'])->keyBy('date')['2026-08-10'];
+        $this->assertSame('0.00', $pendingDay['ot_earning']);
+        $this->assertTrue($pendingDay['ot_review']);
+        $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()
+            ->assertSee('1 attendance date(s) had OT requiring review')->assertSee('No confirmed payable OT was included.');
         $this->post('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('error');
         $this->put('http://otcorp.localhost:8000/attendance/'.$record->id.'/overtime', $this->entry($record, 60))->assertSessionHasErrors('overtime');
         $this->confirm($record, 60, 'Only one hour payable after HR review');
-        $this->assertSame('150.00', $this->slip()->earnings_breakdown['overtime_pay']);
+        // The current draft snapshot is regenerated automatically; no manual recalculation.
+        $slip->refresh()->load('payroll');
+        $this->assertSame(0, resolve(SalaryBreakdownService::class)->explain($slip)['ot_review_days']);
+        $this->assertSame('150.00', $slip->earnings_breakdown['overtime_pay']);
         $this->confirm($record, 0, 'Recorded extension corrected after HR review');
-        $this->assertSame('0.00', $this->slip()->earnings_breakdown['overtime_pay']);
+        $zeroSlip = $slip->refresh()->load('payroll');
+        $this->assertSame('0.00', $zeroSlip->earnings_breakdown['overtime_pay']);
+        $this->assertSame(0, resolve(SalaryBreakdownService::class)->explain($zeroSlip)['ot_review_days']);
+        $this->get('http://otcorp.localhost:8000/payroll/slips/'.$zeroSlip->id.'/breakdown')->assertOk()
+            ->assertDontSee('attendance date(s) had OT requiring review');
         $this->assertFalse(resolve(OvertimeService::class)->preview($record->fresh())['needs_review']);
         $this->assertSame(2, AuditLog::where('action', 'attendance.overtime_confirmed')->count());
     }
@@ -154,6 +404,100 @@ class OvertimePayrollTest extends TestCase
     public static function invalidMinutes(): array
     {
         return [[-1], [91], ['1.5']];
+    }
+
+    public function test_confirmation_automatically_updates_existing_draft_and_zero_confirmation(): void
+    {
+        $record = $this->work();
+        $slip = $this->slip();
+        $fingerprint = $slip->payroll->input_fingerprint;
+        $generated = AuditLog::where('action', 'payroll.generated')->count();
+        $this->confirm($record, 60, 'One hour authorized');
+        $slip->refresh()->load('payroll');
+        $this->assertSame('150.00', $slip->earnings_breakdown['overtime_pay']);
+        $this->assertSame('21150.00', $slip->payroll->total_net);
+        $this->assertSame([], $slip->payroll->review_issues);
+        $this->assertNotSame($fingerprint, $slip->payroll->input_fingerprint);
+        $this->assertSame($generated + 1, AuditLog::where('action', 'payroll.generated')->count());
+        $this->confirm($record, 0, 'No payable extension after review');
+        $slip->refresh()->load('payroll');
+        $this->assertSame('0.00', $slip->earnings_breakdown['overtime_pay']);
+        $this->assertSame('21000.00', $slip->payroll->total_net);
+        $this->post('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('success');
+        $this->assertSame('approved', $slip->payroll->fresh()->status);
+    }
+
+    public function test_bulk_confirmation_recalculates_each_affected_draft_once_without_creating_or_restoring_batches(): void
+    {
+        $august = $this->work();
+        $augustAgain = $this->work('2026-08-11');
+        $september = Attendance::create(['employee_id' => $this->employee->id, 'date' => '2026-09-01', 'status' => 'present',
+            'clock_in' => '09:00', 'clock_out' => '19:00', 'worked_minutes' => 540, 'break_minutes' => 60]);
+        $october = Attendance::create(['employee_id' => $this->employee->id, 'date' => '2026-10-05', 'status' => 'present',
+            'clock_in' => '09:00', 'clock_out' => '19:00', 'worked_minutes' => 540, 'break_minutes' => 60]);
+        $november = Attendance::create(['employee_id' => $this->employee->id, 'date' => '2026-11-02', 'status' => 'present',
+            'clock_in' => '09:00', 'clock_out' => '19:00', 'worked_minutes' => 540, 'break_minutes' => 60]);
+        $service = resolve(PayrollService::class);
+        $augustDraft = $service->generateMonthlyPayroll(8, 2026, $this->employee);
+        $septemberDraft = $service->generateMonthlyPayroll(9, 2026, $this->employee);
+        $july = $service->generateMonthlyPayroll(7, 2026, $this->employee);
+        $julyBefore = $july->getRawOriginal();
+        $archived = $service->generateMonthlyPayroll(10, 2026, $this->employee);
+        $service->deleteDraft($archived);
+        $archivedBefore = Payroll::withTrashed()->findOrFail($archived->id)->getRawOriginal();
+        $generated = AuditLog::where('action', 'payroll.generated')->count();
+        $this->post('http://otcorp.localhost:8000/attendance/overtime/confirm', [
+            'entries' => array_map(fn ($record) => $this->entry($record), [$august, $augustAgain, $september, $october, $november]),
+        ])->assertSessionHasNoErrors()->assertSessionHas('success');
+        $this->assertSame('450.00', $augustDraft->salarySlips()->firstOrFail()->earnings_breakdown['overtime_pay']);
+        $this->assertSame('150.00', $septemberDraft->salarySlips()->firstOrFail()->earnings_breakdown['overtime_pay']);
+        $this->assertSame($generated + 2, AuditLog::where('action', 'payroll.generated')->count());
+        $this->assertSame($julyBefore, $july->fresh()->getRawOriginal());
+        $this->assertSame($archivedBefore, Payroll::withTrashed()->findOrFail($archived->id)->getRawOriginal());
+        $this->assertFalse(Payroll::withTrashed()->where('month', 11)->where('year', 2026)->exists());
+    }
+
+    public function test_automatic_recalculation_failure_rolls_back_confirmations_slips_and_audits(): void
+    {
+        $first = $this->work();
+        $second = Attendance::create(['employee_id' => $this->employee->id, 'date' => '2026-09-01', 'status' => 'present',
+            'clock_in' => '09:00', 'clock_out' => '19:00', 'worked_minutes' => 540, 'break_minutes' => 60]);
+        resolve(PayrollService::class)->generateMonthlyPayroll(8, 2026, $this->employee);
+        resolve(PayrollService::class)->generateMonthlyPayroll(9, 2026, $this->employee);
+        $batchesBefore = Payroll::orderBy('id')->get()->map->getRawOriginal()->all();
+        $slipsBefore = SalarySlip::orderBy('id')->get()->map->getRawOriginal()->all();
+        $auditCount = AuditLog::count();
+        $this->partialMock(PayrollService::class, function ($mock): void {
+            $mock->shouldReceive('generateMonthlyPayroll')->with(8, 2026, \Mockery::type(User::class))->once()->passthru();
+            $mock->shouldReceive('generateMonthlyPayroll')->with(9, 2026, \Mockery::type(User::class))->once()
+                ->andThrow(new \InvalidArgumentException('Test recalculation failure'));
+        });
+        $this->post('http://otcorp.localhost:8000/attendance/overtime/confirm', ['entries' => [$this->entry($first), $this->entry($second)]])
+            ->assertSessionHas('error', 'Test recalculation failure');
+        $this->assertNull($first->fresh()->confirmed_overtime_minutes);
+        $this->assertNull($second->fresh()->confirmed_overtime_minutes);
+        $this->assertSame($batchesBefore, Payroll::orderBy('id')->get()->map->getRawOriginal()->all());
+        $this->assertSame($slipsBefore, SalarySlip::orderBy('id')->get()->map->getRawOriginal()->all());
+        $this->assertSame($auditCount, AuditLog::count());
+    }
+
+    public function test_attendance_reviewer_can_refresh_existing_draft_without_gaining_payroll_permissions(): void
+    {
+        $record = $this->work();
+        $slip = $this->slip();
+        $role = Role::create(['name' => 'Attendance reviewer only', 'is_system' => false]);
+        $role->permissions()->sync(Permission::whereIn('name', ['view_attendance', 'manage_attendance'])->pluck('id'));
+        $reviewer = User::create(['name' => 'Attendance reviewer', 'email' => 'reviewer@otcorp.test', 'password' => 'Password@123', 'role_id' => $role->id, 'is_active' => true]);
+        $this->actingAs($reviewer);
+        $this->get('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id)->assertForbidden();
+        $this->post('http://otcorp.localhost:8000/payroll/generate', ['month' => 9, 'year' => 2026])->assertForbidden();
+        $this->confirm($record);
+        $slip->refresh()->load('payroll');
+        $this->assertSame('225.00', $slip->earnings_breakdown['overtime_pay']);
+        $this->assertNull($slip->payroll->processed_by);
+        $this->assertSame($reviewer->id, $slip->payroll->prepared_by_user_id);
+        $this->assertSame($reviewer->id, $record->fresh()->overtime_reviewed_by);
+        $this->assertSame('draft', $slip->payroll->status);
     }
 
     #[DataProvider('invalidMinutes')]
@@ -193,6 +537,9 @@ class OvertimePayrollTest extends TestCase
         $data = resolve(SalaryBreakdownService::class)->explain($slip);
         $this->assertCount(2, $data['ot_groups']);
         $this->assertSame(16, $data['ot_minutes']);
+        $days = collect($data['days'])->keyBy('date');
+        $this->assertSame('0.00', $days['2026-08-10']['ot_earning']);
+        $this->assertSame('0.01', $days['2026-08-11']['ot_earning']);
         $this->assertSame([], $data['warnings']);
     }
 
@@ -247,14 +594,15 @@ class OvertimePayrollTest extends TestCase
         $this->assertTrue(resolve(OvertimeService::class)->preview($record->fresh())['needs_review']);
     }
 
-    public function test_ot_confirmation_requires_recalculation_and_history_stays_read_only_and_locked(): void
+    public function test_ot_confirmation_refreshes_draft_and_published_history_stays_read_only_and_locked(): void
     {
         $record = $this->work();
         $slip = $this->slip();
         $this->confirm($record);
-        $this->post('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('error');
-        $slip = $this->slip();
-        resolve(PayrollService::class)->approvePayroll($slip->payroll, $this->employee);
+        $slip->refresh()->load('payroll');
+        $this->assertSame('225.00', $slip->earnings_breakdown['overtime_pay']);
+        $this->post('http://otcorp.localhost:8000/payroll/'.$slip->payroll_id.'/approve')->assertSessionHas('success');
+        $slip->load('payroll');
         $before = resolve(SalaryBreakdownService::class)->explain($slip);
         $auditCount = AuditLog::count();
         $stored = $slip->getRawOriginal();
@@ -289,6 +637,8 @@ class OvertimePayrollTest extends TestCase
         unset($policy['overtime']);
         $slip->payroll->update(['policy_snapshot' => $policy]);
         $this->get('http://otcorp.localhost:8000/payroll/slips/'.$slip->id.'/breakdown')->assertOk()->assertSee('OT calculation details unavailable');
+        $days = collect(resolve(SalaryBreakdownService::class)->explain($slip)['days']);
+        $this->assertTrue($days->every(fn (array $day): bool => $day['ot_earning'] === null));
     }
 
     public function test_joining_and_leaving_exclude_ot_outside_employment_and_adjustments_remain_separate(): void

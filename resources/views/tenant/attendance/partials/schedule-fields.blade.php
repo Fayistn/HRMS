@@ -44,12 +44,12 @@
         <div class="small fw-bold text-uppercase text-secondary">Shift hours</div>
     </div>
     <div class="col-sm-6 col-xxl-3">
-        <label class="form-label fw-semibold" for="schedule-start-{{ $formKey }}">Start time (24-hour)</label>
-        <input id="schedule-start-{{ $formKey }}" type="time" name="shift_start" class="form-control" value="{{ $timeValue('shift_start', $model?->shift_start ?? '09:00') }}" step="60" required>
+        <label class="form-label fw-semibold" for="schedule-start-{{ $formKey }}-display">{{ \App\Support\CompanyTime::inputLabel('Start time') }}</label>
+        @include('tenant.partials.time-input', ['id' => 'schedule-start-'.$formKey, 'name' => 'shift_start', 'label' => 'Start time', 'value' => $timeValue('shift_start', $model?->shift_start ?? '09:00'), 'required' => true, 'retainInput' => $useOldInput])
     </div>
     <div class="col-sm-6 col-xxl-3">
-        <label class="form-label fw-semibold" for="schedule-end-{{ $formKey }}">End time (24-hour)</label>
-        <input id="schedule-end-{{ $formKey }}" type="time" name="shift_end" class="form-control" value="{{ $timeValue('shift_end', $model?->shift_end ?? '18:00') }}" step="60" required>
+        <label class="form-label fw-semibold" for="schedule-end-{{ $formKey }}-display">{{ \App\Support\CompanyTime::inputLabel('End time') }}</label>
+        @include('tenant.partials.time-input', ['id' => 'schedule-end-'.$formKey, 'name' => 'shift_end', 'label' => 'End time', 'value' => $timeValue('shift_end', $model?->shift_end ?? '18:00'), 'required' => true, 'retainInput' => $useOldInput])
     </div>
     <div class="col-sm-6 col-xxl-3">
         <label class="form-label fw-semibold" for="schedule-grace-{{ $formKey }}">Grace period</label>
@@ -64,9 +64,16 @@
             <input id="schedule-break-{{ $formKey }}" type="number" name="unpaid_break_minutes" class="form-control" min="0" max="480" value="{{ $fieldValue('unpaid_break_minutes', $model?->unpaid_break_minutes ?? 60) }}" required>
             <span class="input-group-text">min</span>
         </div>
-        <div class="form-text">Default for a full shift. Each attendance day stores its own deduction; shorter entries require break review.</div>
+        <div class="form-text">Default deduction. HR can record a smaller break for an attendance entry.</div>
     </div>
 
+    <div class="col-12">
+        <input type="hidden" name="ends_next_day" value="0">
+        <label class="form-check mb-0">
+            <input class="form-check-input" type="checkbox" name="ends_next_day" value="1" data-ends-next-day @checked($fieldValue('ends_next_day', $model?->ends_next_day ?? false))>
+            <span class="form-check-label">Shift ends the next day</span>
+        </label>
+    </div>
     <div class="col-12 pt-2">
         <label class="form-label fw-semibold d-block mb-2">Working days <span class="text-danger" aria-hidden="true">*</span></label>
         <div class="d-flex flex-wrap gap-2">

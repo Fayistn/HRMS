@@ -130,6 +130,9 @@
                                     @else
                                         <span class="text-muted small">—</span>
                                     @endif
+                                    @if($req->leaveType->requires_proof && !$req->document_path && $req->status === 'pending')
+                                        <small class="d-block text-warning-emphasis mt-1"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>Document recommended</small>
+                                    @endif
                                 </td>
                                 <td>
                                     <span class="badge {{ $req->status_badge_class }}">
@@ -139,8 +142,8 @@
                                 <td>
                                     @if($req->admin_remarks)
                                         <small class="text-dark d-block">{{ $req->admin_remarks }}</small>
-                                        @if($req->approver)
-                                            <small class="text-muted" style="font-size: 0.75rem;">by {{ $req->approver->full_name }}</small>
+                                        @if($req->reviewer || $req->approver)
+                                            <small class="text-muted" style="font-size: 0.75rem;">by {{ $req->reviewer?->name ?? $req->approver?->full_name }}</small>
                                         @endif
                                     @else
                                         <span class="text-muted small">—</span>
@@ -237,7 +240,12 @@
                                         <i class="bi bi-file-earmark-pdf"></i> Certificate
                                     </a>
                                 @else
-                                    <span class="text-muted small">None</span>
+                                    @if($pending->leaveType->requires_proof)
+                                        <span class="small text-warning-emphasis"><i class="bi bi-exclamation-circle me-1" aria-hidden="true"></i>Document recommended</span>
+                                        <small class="d-block text-muted">Not attached</small>
+                                    @else
+                                        <span class="text-muted small">None</span>
+                                    @endif
                                 @endif
                             </td>
                             <td class="text-end">
@@ -249,6 +257,7 @@
                                         data-employee="{{ $pending->employee->full_name }}"
                                         data-type="{{ $pending->leaveType->name }}"
                                         data-days="{{ $pending->total_days }}"
+                                        data-proof-missing="{{ $pending->leaveType->requires_proof && !$pending->document_path ? '1' : '0' }}"
                                         title="Approve Leave">
                                         <i class="bi bi-check-lg me-1"></i> Approve
                                     </button>
@@ -312,8 +321,8 @@
                                     <span class="badge {{ $compReq->status_badge_class }}">{{ $compReq->status_label }}</span>
                                 </td>
                                 <td>
-                                    @if($compReq->approver)
-                                        <span class="small fw-semibold text-dark d-block">{{ $compReq->approver->full_name }}</span>
+                                    @if($compReq->reviewer || $compReq->approver)
+                                        <span class="small fw-semibold text-dark d-block">{{ $compReq->reviewer?->name ?? $compReq->approver?->full_name }}</span>
                                     @endif
                                     @if($compReq->admin_remarks)
                                         <small class="text-muted">{{ $compReq->admin_remarks }}</small>
@@ -393,9 +402,10 @@
                 </div>
 
                 <div class="mb-3">
-                    <label class="form-label fw-semibold">Supporting Certificate / Document <span class="text-danger">*</span></label>
+                    <label for="leave_document_file" class="form-label fw-semibold">Supporting Certificate / Document (Optional)</label>
                     <input type="file" name="document_file" id="leave_document_file" class="form-control" accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt">
-                    <div class="form-text text-muted" id="proof_hint"><span class="text-danger">*</span> Medical certificate or official document recommended for verification (Max: 25MB).</div>
+                    <div class="form-text text-muted" id="proof_hint">Attach a supporting document if available (Max: 25MB).</div>
+                    <div class="alert alert-warning py-2 mt-2 small d-none" id="leaveProofWarning" role="status">This leave type recommends a supporting document. You can still submit without an attachment.</div>
                 </div>
             </div>
             <div class="modal-footer">
@@ -441,6 +451,7 @@
             </div>
             <div class="modal-body">
                 <p class="mb-3">Are you sure you want to approve the leave request for <strong id="approveEmpName">—</strong>?</p>
+                <div class="alert alert-warning py-2 small d-none" id="approveDocumentWarning" role="status">No supporting document is attached. This leave type recommends one, but you can approve without it.</div>
                 <div class="alert alert-info border-0 py-2 small mb-3">
                     <i class="bi bi-info-circle me-1"></i> Approving this request will automatically synchronize attendance and mark the employee as <strong>On Leave</strong> for these dates.
                 </div>
@@ -451,7 +462,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancel</button>
-                <button type="submit" class="btn btn-success">Confirm Approval</button>
+                <button type="submit" class="btn btn-success" id="approveLeaveSubmit">Confirm Approval</button>
             </div>
         </form>
     </div>
@@ -508,15 +519,14 @@
 
         $('#leave_start_date, #leave_end_date').on('change', calculateLeaveDays);
 
-        // 2. Proof Requirement Indicator
-        $('#apply_leave_type').on('change', function() {
-            const requiresProof = $(this).find(':selected').data('requires-proof');
-            if (requiresProof == '1') {
-                $('#proof_hint').html('<strong class="text-warning"><i class="bi bi-info-circle"></i> Note:</strong> A medical certificate or official proof is recommended for this category.');
-            } else {
-                $('#proof_hint').text('Attach medical note or supporting official document if applicable (Max: 25MB).');
-            }
-        });
+        // 2. Document reminder. It never makes the application attachment mandatory.
+        function updateProofReminder() {
+            const recommendsProof = $('#apply_leave_type').find(':selected').data('requires-proof') == '1';
+            const hasDocument = $('#leave_document_file')[0].files.length > 0;
+            $('#leaveProofWarning').toggleClass('d-none', !recommendsProof || hasDocument);
+        }
+        $('#apply_leave_type, #leave_document_file').on('change', updateProofReminder);
+        $('#applyLeaveModal').on('show.bs.modal', updateProofReminder);
 
         // 3. Modal Population for Approval
         $('#approveModal').on('show.bs.modal', function(event) {
@@ -526,6 +536,9 @@
             const modal = $(this);
             modal.find('#approveEmpName').text(empName);
             modal.find('#approveLeaveForm').attr('action', `/leaves/${id}/approve`);
+            const missingRecommendedProof = button.data('proof-missing') == '1';
+            modal.find('#approveDocumentWarning').toggleClass('d-none', !missingRecommendedProof);
+            modal.find('#approveLeaveSubmit').text(missingRecommendedProof ? 'Approve without document' : 'Confirm Approval');
         });
 
         // 4. Modal Population for Rejection

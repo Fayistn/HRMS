@@ -8,8 +8,8 @@
         <button type="button" class="btn btn-sm btn-light attendance-details-close flex-shrink-0" aria-label="Close time breakdown"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
     </div>
     <div class="row g-2 mb-3">
-        <div class="col-6"><div class="attendance-details-punch"><small class="d-block text-muted">Clock in (24-hour)</small><strong data-detail="clock-in"></strong></div></div>
-        <div class="col-6"><div class="attendance-details-punch"><small class="d-block text-muted">Clock out (24-hour)</small><strong data-detail="clock-out"></strong></div></div>
+        <div class="col-6"><div class="attendance-details-punch"><small class="d-block text-muted">Clock in</small><strong data-detail="clock-in"></strong></div></div>
+        <div class="col-6"><div class="attendance-details-punch"><small class="d-block text-muted">Clock out</small><strong data-detail="clock-out"></strong></div></div>
     </div>
     <dl class="attendance-details-durations mb-0">
         <div><dt>Time between punches</dt><dd data-detail="recorded"></dd></div>

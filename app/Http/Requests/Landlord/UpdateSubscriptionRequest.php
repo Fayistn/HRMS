@@ -42,6 +42,7 @@ class UpdateSubscriptionRequest extends FormRequest
             'starts_at' => ['nullable', 'date'],
             'trial_ends_at' => ['nullable', 'required_if:status,trialing', 'date'],
             'expires_at' => ['nullable', 'date'],
+            'administrative_reason' => ['nullable', 'string', 'min:5', 'max:1000'],
         ];
     }
 

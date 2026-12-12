@@ -11,6 +11,8 @@ use App\Models\Tenant\CompanySetting;
 use App\Models\Tenant\Employee;
 use App\Models\Tenant\LeaveRequest;
 use App\Models\Tenant\WorkSchedule;
+use App\Services\TenantService;
+use App\Support\CompanyTime;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -38,10 +40,13 @@ class AttendanceService
      */
     public function clockIn(Employee $employee, array $options = []): Attendance
     {
+        $options['verification'] = resolve(AttendanceVerificationService::class)->verify($employee, 'clock_in', $options);
         return DB::transaction(function () use ($employee, $options) {
+            resolve(PayrollPeriodGuard::class)->lock();
+            Employee::whereKey($employee->id)->lockForUpdate()->firstOrFail();
             $today = now()->toDateString();
             $schedule = $this->resolveSchedule($employee, $today);
-            $clockNow = now($schedule?->timezone ?: config('app.timezone'));
+            $clockNow = now('UTC')->setTimezone($this->attendanceTimezone($employee, $today, $schedule));
             $today = $clockNow->toDateString();
             $nowTime = $clockNow->format('H:i:s');
             resolve(PayrollPeriodGuard::class)->assertOpen($today);
@@ -54,7 +59,7 @@ class AttendanceService
                 ->first();
 
             if ($attendance && ! $attendance->trashed() && $attendance->clock_in) {
-                throw new InvalidArgumentException('You have already clocked in for today at '.Carbon::parse($attendance->clock_in)->format('h:i A').'.');
+                throw new InvalidArgumentException('You have already clocked in for today at '.Carbon::parse($attendance->clock_in)->format(CompanyTime::pattern()).'.');
             }
             if ($attendance?->is_finalized) {
                 throw new InvalidArgumentException('Finalized attendance cannot be changed.');
@@ -63,6 +68,13 @@ class AttendanceService
             if ($attendance && in_array($attendance->status, ['on_leave', 'holiday'], true)) {
                 throw new InvalidArgumentException('Attendance cannot be clocked against approved leave or a holiday. Ask HR to correct the schedule first.');
             }
+
+            if (Attendance::where('employee_id', $employee->id)->whereNotNull('clock_in')->whereNull('clock_out')->exists()) {
+                throw new InvalidArgumentException('An earlier shift is still open. Clock out of that shift first, or ask HR to correct the missing punch.');
+            }
+            $interval = AttendanceInterval::resolve($today, $nowTime, null, null, $clockNow->timezoneName);
+            $interval['clock_in_at_utc'] = $clockNow->copy()->utc()->format('Y-m-d H:i:s');
+            $this->assertNoOverlap($employee->id, $interval, $attendance?->id);
 
             // Determine if late arrival
             $lateThreshold = Carbon::parse($today.' '.($schedule?->shift_start ?? self::SHIFT_START_TIME))
@@ -75,6 +87,7 @@ class AttendanceService
                     $attendance->restore();
                 }
                 $attendance->update([
+                    ...$interval,
                     'clock_in' => $nowTime,
                     'clock_out' => null,
                     'break_minutes' => null,
@@ -104,6 +117,7 @@ class AttendanceService
                 'scheduled_break_minutes' => $schedule?->unpaid_break_minutes ?? 0,
                 'scheduled_shift_minutes' => $schedule ? $schedule->standard_day_minutes + $schedule->unpaid_break_minutes : null,
                 'date' => $today,
+                ...$interval,
                 'clock_in' => $nowTime,
                 'status' => $status,
                 'clock_in_ip' => $options['ip'] ?? request()->ip(),
@@ -126,39 +140,34 @@ class AttendanceService
      */
     public function clockOut(Employee $employee, array $options = []): Attendance
     {
+        $options['verification'] = resolve(AttendanceVerificationService::class)->verify($employee, 'clock_out', $options);
         return DB::transaction(function () use ($employee, $options) {
-            $today = now()->toDateString();
-            $schedule = $this->resolveSchedule($employee, $today);
-            $clockNow = now($schedule?->timezone ?: config('app.timezone'));
-            $today = $clockNow->toDateString();
-            $nowTime = $clockNow->format('H:i:s');
-            resolve(PayrollPeriodGuard::class)->assertOpen($today);
-
-            /** @var Attendance|null $attendance */
-            $attendance = Attendance::withTrashed()
-                ->where('employee_id', $employee->id)
-                ->whereDate('date', $today)
-                ->lockForUpdate()
-                ->first();
-
-            if ($attendance && $attendance->trashed()) {
-                $attendance->restore();
+            // Lock all open sessions: an overnight session belongs to its starting date.
+            resolve(PayrollPeriodGuard::class)->lock();
+            Employee::whereKey($employee->id)->lockForUpdate()->firstOrFail();
+            $open = Attendance::where('employee_id', $employee->id)->whereNotNull('clock_in')
+                ->whereNull('clock_out')->lockForUpdate()->get();
+            if ($open->count() !== 1) {
+                throw new InvalidArgumentException($open->isEmpty()
+                    ? 'You must clock in before you can clock out. Ask HR to submit a correction if a punch is missing.'
+                    : 'Multiple open shifts were found. Ask HR to correct them before clocking out.');
             }
-            if ($attendance?->is_finalized) {
+            $attendance = $open->first();
+            if ($attendance->is_finalized) {
                 throw new InvalidArgumentException('Finalized attendance cannot be changed.');
             }
-
-            if (! $attendance || ! $attendance->clock_in) {
-                throw new InvalidArgumentException('You must clock in before you can clock out. Ask HR to submit a correction if a punch is missing.');
-            }
-
-            if ($attendance->clock_out) {
-                throw new InvalidArgumentException('You have already clocked out for today at '.Carbon::parse($attendance->clock_out)->format('h:i A').'.');
-            }
-
+            $today = $attendance->date->toDateString();
             $schedule = $attendance->workSchedule ?? $this->resolveSchedule($employee, $today);
-            $nowTime = now($schedule?->timezone ?: config('app.timezone'))->format('H:i:s');
-            $duration = $this->calculateDuration($today, $attendance->clock_in, $nowTime, $schedule, $attendance);
+            $zone = $attendance->attendance_timezone ?: $this->attendanceTimezone($employee, $today, $schedule);
+            $clockNow = now('UTC')->setTimezone($zone);
+            $nowTime = $clockNow->format('H:i:s');
+            $duration = $this->calculateDuration($today, $attendance->clock_in, $nowTime, $schedule, $attendance,
+                ['clock_out_date' => $clockNow->toDateString()], $clockNow->copy()->utc());
+            $this->guardInterval($today, $duration, $attendance);
+            $this->assertNoOverlap($employee->id, $duration, $attendance->id);
+            if (($duration['worked_minutes'] + $duration['break_minutes']) > 960) {
+                throw new InvalidArgumentException('This shift exceeds 16 hours. Ask HR to review and record the clock-out with a reason.');
+            }
             $halfDayMinutes = $schedule?->half_day_minutes ?? (int) (self::HALF_DAY_MAX_HOURS * 60);
 
             $status = $attendance->status;
@@ -206,6 +215,7 @@ class AttendanceService
             $duration = $this->calculateDuration($data['date'], $data['clock_in'] ?? null, $data['clock_out'] ?? null, $schedule, $existing, $data);
             $review = $this->reviewManualAttendance(Employee::findOrFail($data['employee_id']), $data['date'], $data, $existing);
             $this->assertManualReview($review, $data);
+            $this->guardInterval($data['date'], $duration, $existing);
 
             if ($existing) {
                 $oldValues = $this->auditSnapshot($existing);
@@ -268,6 +278,7 @@ class AttendanceService
             $reviewData = [...$data, 'clock_in' => $clockIn, 'clock_out' => $clockOut];
             $review = $this->reviewManualAttendance($attendance->employee, $dateStr, $reviewData, $attendance);
             $this->assertManualReview($review, $reviewData);
+            $this->guardInterval($dateStr, $duration, $attendance);
 
             $attendance->update([
                 ...$duration,
@@ -293,6 +304,7 @@ class AttendanceService
             if ($attendance->is_finalized) {
                 throw new InvalidArgumentException('Finalized attendance cannot be deleted.');
             }
+            $this->guardInterval($attendance->date->toDateString(), [], $attendance);
             $oldValues = $this->auditSnapshot($attendance);
             $attendance->delete();
 
@@ -352,6 +364,14 @@ class AttendanceService
         $hasTimes = ! empty($data['clock_in']) || ! empty($data['clock_out']);
         $warnings = [];
         $errors = [];
+        try {
+            $this->assertNoOverlap($employee->id, $duration, $existing?->id);
+        } catch (InvalidArgumentException $error) {
+            $errors[] = $error->getMessage();
+        }
+        if (($duration['worked_minutes'] ?? 0) + ($duration['break_minutes'] ?? 0) > 960) {
+            $warnings[] = 'This continuous shift exceeds 16 hours. Check the clock-out date and confirm the HR exception with a reason.';
+        }
         $suggested = null;
         if ($existing?->is_finalized) {
             $errors[] = 'Finalized attendance cannot be changed.';
@@ -415,6 +435,7 @@ class AttendanceService
             'context' => [
                 'scheduled_break_minutes' => $duration['scheduled_break_minutes'],
                 'schedule_id' => $schedule?->id, 'schedule_name' => $schedule?->name,
+                'ends_next_day' => (bool) $schedule?->ends_next_day,
                 'shift_start' => $schedule?->shift_start, 'grace_minutes' => $schedule?->grace_minutes,
                 'half_day_minutes' => $schedule?->half_day_minutes, 'is_working_day' => $workingDay,
                 'approved_leave_ids' => $leaves->pluck('id')->values()->all(),
@@ -454,11 +475,27 @@ class AttendanceService
     }
 
     /** @return array<string, int|float|null> */
-    private function calculateDuration(string $date, ?string $clockIn, ?string $clockOut, ?WorkSchedule $schedule, ?Attendance $existing = null, array $data = []): array
+    private function calculateDuration(string $date, ?string $clockIn, ?string $clockOut, ?WorkSchedule $schedule, ?Attendance $existing = null, array $data = [], ?Carbon $actualOut = null): array
     {
         $plannedBreak = $existing?->scheduled_break_minutes ?? $schedule?->unpaid_break_minutes ?? 0;
         $shiftMinutes = $existing?->scheduled_shift_minutes ?? ($schedule ? $schedule->standard_day_minutes + $plannedBreak : null);
-        $snapshot = ['scheduled_break_minutes' => $plannedBreak, 'scheduled_shift_minutes' => $shiftMinutes, 'break_review_required' => false];
+        $timezone = $existing?->attendance_timezone ?: ($schedule?->timezone ?: (resolve(TenantService::class)->getTenant()?->timezone ?: config('app.timezone')));
+        $outDate = array_key_exists('clock_out_date', $data) ? $data['clock_out_date'] : $existing?->clock_out_date?->toDateString();
+        $interval = AttendanceInterval::resolve($date, $clockIn, $clockOut, $outDate, $timezone, false);
+        // A break/status-only edit must retain the original punch instant, including a DST fold.
+        foreach (['clock_in' => 'clock_in_at_utc', 'clock_out' => 'clock_out_at_utc'] as $timeField => $utcField) {
+            $value = $timeField === 'clock_in' ? $clockIn : $clockOut;
+            if ($value && $existing?->$utcField && Carbon::parse($value)->format('H:i:s') === Carbon::parse($existing->$timeField)->format('H:i:s')
+                && ($timeField === 'clock_in' || ($outDate ?: $date) === ($existing->clock_out_date?->toDateString() ?: $date))) {
+                $interval[$utcField] = $existing->$utcField;
+            }
+        }
+        // Preserve the actual UTC instant on self-service checkout, including DST changes.
+        if ($actualOut && $existing?->clock_in_at_utc) {
+            $interval['clock_in_at_utc'] = $existing->clock_in_at_utc;
+            $interval['clock_out_at_utc'] = $actualOut->format('Y-m-d H:i:s');
+        }
+        $snapshot = [...$interval, 'scheduled_break_minutes' => $plannedBreak, 'scheduled_shift_minutes' => $shiftMinutes, 'break_review_required' => false];
         if (empty($clockIn) || empty($clockOut)) {
             return [
                 ...$snapshot,
@@ -470,12 +507,9 @@ class AttendanceService
             ];
         }
 
-        $timezone = $schedule?->timezone ?: config('app.timezone');
-        $in = Carbon::parse($date.' '.$clockIn, $timezone);
-        $out = Carbon::parse($date.' '.$clockOut, $timezone);
-        if (! $out->greaterThan($in)) {
-            throw new InvalidArgumentException('Clock-out must be later than clock-in for a same-day attendance record.');
-        }
+        $in = Carbon::parse($interval['clock_in_at_utc'], 'UTC');
+        $out = Carbon::parse($interval['clock_out_at_utc'], 'UTC');
+        AttendanceInterval::validate($in, $out);
 
         $elapsedMinutes = (int) floor($in->diffInMinutes($out));
         $maximumBreak = min($plannedBreak, $elapsedMinutes);
@@ -505,6 +539,39 @@ class AttendanceService
         ];
     }
 
+    private function attendanceTimezone(Employee $employee, string $date, ?WorkSchedule $schedule): string
+    {
+        return $schedule?->timezone ?: (resolve(TenantService::class)->getTenant()?->timezone ?: config('app.timezone'));
+    }
+
+    private function guardInterval(string $date, array $interval, ?Attendance $existing = null): void
+    {
+        foreach (array_unique(array_filter([$date, $interval['clock_out_date'] ?? null, $existing?->clock_out_date?->toDateString()])) as $day) {
+            resolve(PayrollPeriodGuard::class)->assertOpen($day);
+        }
+    }
+
+    private function assertNoOverlap(int $employeeId, array $interval, ?int $exceptId): void
+    {
+        if (empty($interval['clock_in_at_utc'])) {
+            return;
+        }
+        $start = Carbon::parse($interval['clock_in_at_utc'], 'UTC');
+        $end = empty($interval['clock_out_at_utc']) ? null : Carbon::parse($interval['clock_out_at_utc'], 'UTC');
+        $date = $start->copy()->setTimezone($interval['attendance_timezone'])->toDateString();
+        $records = Attendance::where('employee_id', $employeeId)->whereNotNull('clock_in')
+            ->when($exceptId, fn ($query) => $query->where('id', '!=', $exceptId))
+            ->where(fn ($query) => $query->where(fn ($days) => $days
+                ->whereDate('date', '>=', Carbon::parse($date)->subDay()->toDateString())
+                ->whereDate('date', '<=', Carbon::parse($date)->addDay()->toDateString()))->orWhereNull('clock_out'))->get();
+        foreach ($records as $record) {
+            [$otherStart, $otherEnd] = AttendanceInterval::bounds($record, $interval['attendance_timezone']);
+            if ($otherStart && (! $otherEnd || $start->lessThan($otherEnd)) && (! $end || $otherStart->lessThan($end))) {
+                throw new InvalidArgumentException('This session overlaps another attendance entry for this employee. Correct the dates and times first.');
+            }
+        }
+    }
+
     private function resolveSchedule(Employee $employee, string $localDate): ?WorkSchedule
     {
         return resolve(CompanyCalendar::class)->scheduleFor($employee->id, $localDate);
@@ -520,9 +587,10 @@ class AttendanceService
             'employee_id' => $attendance->employee_id,
             'event_type' => $eventType,
             'occurred_at_utc' => now()->utc(),
-            'local_date' => $attendance->date->toDateString(),
-            'timezone' => (string) config('app.timezone', 'UTC'),
+            'local_date' => now($attendance->attendance_timezone ?: config('app.timezone'))->toDateString(),
+            'timezone' => $attendance->attendance_timezone ?: (string) config('app.timezone', 'UTC'),
             'source' => 'self_service',
+            'verification' => $options['verification'] ?? null,
             'actor_user_id' => auth()->id(),
             'ip_address' => $options['ip'] ?? request()->ip(),
             'location' => $options['location'] ?? null,
@@ -540,6 +608,7 @@ class AttendanceService
             'employee_id' => $attendance->employee_id,
             'date' => $attendance->date?->toDateString(),
             'clock_in' => $attendance->clock_in,
+            ...AttendanceInterval::snapshot($attendance),
             'clock_out' => $attendance->clock_out,
             'total_hours' => $attendance->total_hours,
             'work_schedule_id' => $attendance->work_schedule_id,
@@ -672,6 +741,8 @@ class AttendanceService
                         'status' => $record->status,
                         'clock_in' => $record->clock_in,
                         'clock_out' => $record->clock_out,
+                        'clock_out_date' => $record->clock_out_date?->toDateString(),
+                        'date' => $currentDate,
                         'total_hours' => (float) ($record->total_hours ?? 0),
                         'worked_minutes' => $workedMinutes,
                         'recorded_minutes' => $record->recorded_minutes,

@@ -9,6 +9,7 @@ use App\Models\Tenant\Employee;
 use App\Models\Tenant\Payroll;
 use App\Models\Tenant\SalarySlip;
 use App\Models\Tenant\SalaryStructure;
+use App\Models\Tenant\User;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
@@ -21,7 +22,7 @@ class PayrollService
         return resolve(SalaryHistoryService::class)->save($employee, $data);
     }
 
-    public function generateMonthlyPayroll(int $month, int $year, Employee $processor): Payroll
+    public function generateMonthlyPayroll(int $month, int $year, Employee|User $processor): Payroll
     {
         return DB::connection('tenant')->transaction(function () use ($month, $year, $processor): Payroll {
             $settings = resolve(PayrollPeriodGuard::class)->lock();
@@ -42,7 +43,7 @@ class PayrollService
             }
             $payroll->fill(['total_employees' => count($result['slips']), 'total_gross' => Money::decimal($gross),
                 'total_deductions' => Money::decimal($deductions), 'total_net' => Money::decimal($net), 'status' => 'draft',
-                'processed_by' => $processor->id, 'processed_at' => now(), 'prepared_by_user_id' => auth()->id(),
+                'processed_by' => $processor instanceof Employee ? $processor->id : $processor->employee_id, 'processed_at' => now(), 'prepared_by_user_id' => $processor instanceof User ? $processor->id : auth()->id(),
                 'policy_snapshot' => $result['policy'], 'review_issues' => $result['issues'], 'input_fingerprint' => $result['fingerprint']])->save();
             $payroll->salarySlips()->delete();
             foreach ($result['slips'] as $data) {
@@ -58,7 +59,7 @@ class PayrollService
         });
     }
 
-    public function approvePayroll(Payroll $payroll, Employee $approver): Payroll
+    public function approvePayroll(Payroll $payroll, Employee|User $approver): Payroll
     {
         return DB::connection('tenant')->transaction(function () use ($payroll, $approver): Payroll {
             $settings = resolve(PayrollPeriodGuard::class)->lock();
@@ -81,11 +82,11 @@ class PayrollService
             if ($slips->count() !== $payroll->total_employees || $total !== Money::minor($payroll->total_net)) {
                 throw new InvalidArgumentException('Batch totals do not reconcile with payslips. Regenerate the draft.');
             }
-            $payroll->update(['status' => 'approved', 'approved_by_user_id' => auth()->id(), 'approved_at' => now()]);
+            $payroll->update(['status' => 'approved', 'approved_by_user_id' => $approver instanceof User ? $approver->id : auth()->id(), 'approved_at' => now()]);
             $start = Carbon::create($payroll->year, $payroll->month, 1)->startOfDay();
             Attendance::whereIn('employee_id', $slips->pluck('employee_id'))->whereDate('date', '>=', $start->toDateString())->whereDate('date', '<=', $start->copy()->endOfMonth()->toDateString())
                 ->update(['is_finalized' => true, 'finalized_at' => now(), 'finalized_by' => auth()->id()]);
-            resolve(AuditService::class)->log('payroll.approved', null, ['payroll_id' => $payroll->id, 'approver_employee_id' => $approver->id]);
+            resolve(AuditService::class)->log('payroll.approved', null, ['payroll_id' => $payroll->id, 'approver_user_id' => $approver instanceof User ? $approver->id : auth()->id(), 'approver_employee_id' => $approver instanceof Employee ? $approver->id : $approver->employee_id]);
 
             return $payroll->fresh();
         });
@@ -124,6 +125,6 @@ class PayrollService
     public function getEmployeeSalarySlips(Employee $employee): Collection
     {
         return SalarySlip::with('payroll')->where('employee_id', $employee->id)
-            ->whereHas('payroll', fn ($q) => $q->whereIn('status',['approved', 'paid']))->latest('id')->get();
+            ->whereHas('payroll', fn ($q) => $q->whereIn('status', ['approved', 'paid']))->latest('id')->get();
     }
 }

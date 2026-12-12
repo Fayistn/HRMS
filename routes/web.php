@@ -3,13 +3,18 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Landlord\AuthController as LandlordAuthController;
+use App\Http\Controllers\Landlord\BillingController;
 use App\Http\Controllers\Landlord\DashboardController as LandlordDashboardController;
 use App\Http\Controllers\Landlord\PlanController as LandlordPlanController;
 use App\Http\Controllers\Landlord\SubscriptionController;
 use App\Http\Controllers\Landlord\TenantController as LandlordTenantController;
+use App\Http\Controllers\Tenant\AdministrationAccountController;
 use App\Http\Controllers\Tenant\AssetController;
 use App\Http\Controllers\Tenant\AttendanceBreakController;
 use App\Http\Controllers\Tenant\AttendanceController;
+use App\Http\Controllers\Tenant\AttendanceCorrectionController;
+use App\Http\Controllers\Tenant\AttendanceOvertimeController;
+use App\Http\Controllers\Tenant\AttendanceVerificationController;
 use App\Http\Controllers\Tenant\AuditLogController;
 use App\Http\Controllers\Tenant\AuthController;
 use App\Http\Controllers\Tenant\BranchController;
@@ -30,6 +35,7 @@ use App\Http\Controllers\Tenant\SubscriptionStatusController;
 use App\Http\Controllers\Tenant\V1HomeController;
 use App\Http\Controllers\Tenant\WorkScheduleController;
 use App\Http\Middleware\EnsureTenantSession;
+use App\Http\Middleware\VerifyPlanAgreement;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -59,6 +65,14 @@ Route::prefix('landlord')->name('landlord.')->group(function () {
         Route::get('/dashboard', [LandlordDashboardController::class, 'index'])->name('dashboard');
 
         Route::get('/subscriptions', [SubscriptionController::class, 'index'])->name('subscriptions.index');
+        Route::get('/billing', [BillingController::class, 'index'])->name('billing.index');
+        Route::get('/billing/settings', [BillingController::class, 'settings'])->name('billing.settings');
+        Route::put('/billing/settings/{country}', [BillingController::class, 'saveSettings'])->name('billing.settings.update');
+        Route::get('/billing/settings/{country}/qr', [BillingController::class, 'qr'])->name('billing.settings.qr');
+        Route::get('/billing/invoices/{invoice}', [BillingController::class, 'invoice'])->name('billing.invoice');
+        Route::post('/billing/payments/{submission}/review', [BillingController::class, 'review'])->name('billing.review');
+        Route::get('/billing/payments/{submission}/receipt', [BillingController::class, 'receipt'])->name('billing.receipt');
+        Route::post('/tenants/{tenant}/access-extension', [BillingController::class, 'extend'])->name('billing.extend');
 
         // Tenant Management
         Route::get('/tenants', [LandlordTenantController::class, 'index'])->name('tenants.index');
@@ -74,6 +88,9 @@ Route::prefix('landlord')->name('landlord.')->group(function () {
 
         // Pricing Plans Management
         Route::get('/plans', [LandlordPlanController::class, 'index'])->name('plans.index');
+        Route::get('/plans/{plan}/features', [LandlordPlanController::class, 'features'])->name('plans.features');
+        Route::put('/plans/{plan}/features', [LandlordPlanController::class, 'updateFeatures'])->name('plans.features.update');
+        Route::put('/plans/{plan}/availability', [LandlordPlanController::class, 'updateAvailability'])->name('plans.availability.update');
         Route::put('/plans/{plan}/countries/{country}/price', [LandlordPlanController::class, 'updateCountryPrice'])->name('plans.country-price.update');
     });
 });
@@ -89,10 +106,27 @@ Route::domain('{tenant_slug}.'.config('tenancy.base_domain'))->middleware(['iden
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1')->name('tenant.login.post');
 
     // 2. Protected Routes (Must be logged in to workspace)
-    Route::middleware(['auth:web', EnsureTenantSession::class])->group(function () {
+    Route::middleware(['auth:web', EnsureTenantSession::class, VerifyPlanAgreement::class])->group(function () {
+        Route::middleware('tenant.auth:manage_billing')->prefix('billing')->name('tenant.billing.')->group(function (): void {
+            Route::get('/', [App\Http\Controllers\Tenant\BillingController::class, 'index'])->name('index');
+            Route::post('/requests', [App\Http\Controllers\Tenant\BillingController::class, 'prepare'])->middleware('throttle:20,1')->name('prepare');
+            Route::get('/invoices/{invoice}', [App\Http\Controllers\Tenant\BillingController::class, 'invoice'])->name('invoice');
+            Route::post('/invoices/{invoice}/payments', [App\Http\Controllers\Tenant\BillingController::class, 'submit'])->middleware('throttle:10,1')->name('submit');
+            Route::get('/invoices/{invoice}/qr', [App\Http\Controllers\Tenant\BillingController::class, 'qr'])->name('qr');
+            Route::get('/payments/{submission}/receipt', [App\Http\Controllers\Tenant\BillingController::class, 'receipt'])->name('receipt');
+            Route::post('/changes', [App\Http\Controllers\Tenant\BillingController::class, 'schedule'])->name('schedule');
+            Route::delete('/changes/{change}', [App\Http\Controllers\Tenant\BillingController::class, 'cancel'])->name('cancel');
+        });
+        Route::middleware('tenant.auth:manage_administration_accounts')->group(function (): void {
+            Route::get('settings/administration-accounts', [AdministrationAccountController::class, 'index'])->name('tenant.accounts.index');
+            Route::post('settings/administration-accounts', [AdministrationAccountController::class, 'store'])->name('tenant.accounts.store');
+            Route::put('settings/administration-accounts/{account}', [AdministrationAccountController::class, 'update'])->name('tenant.accounts.update');
+            Route::put('settings/administration-accounts/{account}/detach', [AdministrationAccountController::class, 'detach'])->name('tenant.accounts.detach');
+        });
         Route::post('/logout', [AuthController::class, 'logout'])->name('tenant.logout');
         Route::get('settings/company', [CompanySettingsController::class, 'index'])->middleware('tenant.auth:manage_settings')->name('tenant.settings.index');
         Route::put('settings/company', [CompanySettingsController::class, 'update'])->middleware('tenant.auth:manage_settings')->name('tenant.settings.update');
+        Route::put('settings/company/display', [CompanySettingsController::class, 'updateDisplay'])->middleware('tenant.auth:manage_settings')->name('tenant.settings.display.update');
         Route::put('settings/leave-policies/{leaveType}', [CompanySettingsController::class, 'leavePolicy'])->middleware('tenant.auth:manage_settings')->name('tenant.settings.leave-policy');
         Route::post('settings/leave-balances', [CompanySettingsController::class, 'openingBalance'])->middleware('tenant.auth:manage_settings')->name('tenant.settings.leave-balances');
         Route::get('imports/{kind}', [ImportController::class, 'index'])->name('tenant.imports.index');
@@ -157,9 +191,26 @@ Route::domain('{tenant_slug}.'.config('tenancy.base_domain'))->middleware(['iden
         });
 
         // Attendance & Time Tracking
-        Route::put('attendance/{attendance}/overtime', [\App\Http\Controllers\Tenant\AttendanceOvertimeController::class, 'update'])
+        Route::middleware('tenant.auth:manage_settings')->group(function () {
+            Route::get('attendance/settings', [AttendanceVerificationController::class, 'index'])->name('tenant.attendance.settings');
+            Route::put('attendance/settings', [AttendanceVerificationController::class, 'save'])->name('tenant.attendance.settings.update');
+            Route::put('attendance/settings/branches/{branch}', [AttendanceVerificationController::class, 'branch'])->name('tenant.attendance.settings.branch');
+            Route::post('attendance/settings/branches/{branch}/test', [AttendanceVerificationController::class, 'test'])->middleware('throttle:20,1')->name('tenant.attendance.settings.test');
+            Route::post('attendance/settings/arrangements', [AttendanceVerificationController::class, 'arrangement'])->name('tenant.attendance.arrangements.store');
+            Route::delete('attendance/settings/arrangements/{arrangement}', [AttendanceVerificationController::class, 'removeArrangement'])->name('tenant.attendance.arrangements.destroy');
+        });
+        Route::post('attendance/punch-challenge', [AttendanceVerificationController::class, 'challenge'])->middleware(['tenant.auth:clock_own_attendance', 'throttle:30,1'])->name('tenant.attendance.challenge');
+        Route::get('attendance/corrections', [AttendanceCorrectionController::class, 'index'])->middleware('tenant.auth:view_own_attendance,manage_attendance')->name('tenant.attendance.corrections.index');
+        Route::middleware(['tenant.auth:view_own_attendance', 'throttle:10,1'])->group(function () {
+            Route::post('attendance/corrections', [AttendanceCorrectionController::class, 'store'])->name('tenant.attendance.corrections.store');
+            Route::put('attendance/corrections/{correction}', [AttendanceCorrectionController::class, 'update'])->name('tenant.attendance.corrections.update');
+            Route::delete('attendance/corrections/{correction}', [AttendanceCorrectionController::class, 'cancel'])->name('tenant.attendance.corrections.cancel');
+        });
+        Route::post('attendance/corrections/{correction}/review', [AttendanceCorrectionController::class, 'review'])->middleware('tenant.auth:manage_attendance')->name('tenant.attendance.corrections.review');
+        Route::get('attendance/{attendance}/verification', [AttendanceVerificationController::class, 'evidence'])->middleware('tenant.auth:view_own_attendance,manage_attendance')->name('tenant.attendance.verification');
+        Route::put('attendance/{attendance}/overtime', [AttendanceOvertimeController::class, 'update'])
             ->middleware('tenant.auth:manage_attendance,process_payroll')->name('tenant.attendance.overtime.update');
-        Route::post('attendance/overtime/confirm', [\App\Http\Controllers\Tenant\AttendanceOvertimeController::class, 'bulk'])
+        Route::post('attendance/overtime/confirm', [AttendanceOvertimeController::class, 'bulk'])
             ->middleware('tenant.auth:manage_attendance,process_payroll')->name('tenant.attendance.overtime.bulk');
         Route::get('attendance/break-requests', [AttendanceBreakController::class, 'index'])
             ->middleware('tenant.auth:view_own_attendance,manage_attendance')->name('tenant.attendance.breakRequests.index');
@@ -168,10 +219,10 @@ Route::domain('{tenant_slug}.'.config('tenancy.base_domain'))->middleware(['iden
         Route::post('attendance/break-requests/{breakRequest}/review', [AttendanceBreakController::class, 'review'])
             ->middleware('tenant.auth:manage_attendance')->name('tenant.attendance.breakRequests.review');
         Route::post('attendance/clock-in', [AttendanceController::class, 'clockIn'])
-            ->middleware('tenant.auth:clock_own_attendance')
+            ->middleware(['tenant.auth:clock_own_attendance', 'throttle:30,1'])
             ->name('tenant.attendance.clockIn');
         Route::post('attendance/clock-out', [AttendanceController::class, 'clockOut'])
-            ->middleware('tenant.auth:clock_own_attendance')
+            ->middleware(['tenant.auth:clock_own_attendance', 'throttle:30,1'])
             ->name('tenant.attendance.clockOut');
 
         Route::middleware(['tenant.auth:view_own_attendance,view_team_attendance,view_attendance'])->group(function () {
@@ -271,6 +322,12 @@ Route::domain('{tenant_slug}.'.config('tenancy.base_domain'))->middleware(['iden
             Route::put('salary-structures/{employee}', [SalaryStructureController::class, 'update'])
                 ->middleware('tenant.auth:manage_salary_structures,process_payroll')
                 ->name('tenant.salary_structures.update');
+            Route::get('salary-structures/{employee}/overtime-schedule', [SalaryStructureController::class, 'overtimeSchedule'])
+                ->middleware('tenant.auth:manage_salary_structures,process_payroll')
+                ->name('tenant.salary_structures.overtime_schedule');
+            Route::get('salary-structures/{employee}/package', [SalaryStructureController::class, 'package'])
+                ->middleware('tenant.auth:manage_salary_structures,process_payroll')
+                ->name('tenant.salary_structures.package');
         });
 
         // Company Asset Management

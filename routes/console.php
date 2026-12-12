@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Landlord\Tenant;
+use App\Services\Landlord\BillingMaintenanceService;
 use App\Services\Landlord\CompanyActivityLogger;
 use App\Services\TenantService;
 use Illuminate\Foundation\Inspiring;
@@ -59,3 +60,9 @@ Artisan::command('subscriptions:record-lifecycle-events', function (CompanyActiv
 })->purpose('Record idempotent trial and subscription period end events');
 
 Schedule::command('subscriptions:record-lifecycle-events')->hourly()->withoutOverlapping();
+
+Artisan::command('billing:maintain', function (BillingMaintenanceService $service): void {
+    $this->info('Reviewed '.$service->run().' managed subscription(s). No payment collection was performed.');
+})->purpose('Apply paid billing periods and cancellation, update expiry, and record renewal reminders');
+
+Schedule::command('billing:maintain')->hourly()->withoutOverlapping();

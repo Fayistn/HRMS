@@ -60,7 +60,7 @@
                     <!-- Digital Clock Display -->
                     <div class="text-center py-3 my-2 rounded bg-light border">
                         <h2 class="fw-bold text-dark mb-0 font-monospace" id="liveClock" style="letter-spacing: 2px;">
-                            {{ now()->format('h:i:s A') }}
+                            {{ now()->format(\App\Support\CompanyTime::pattern(true)) }}
                         </h2>
                         <small class="text-muted"><i class="bi bi-geo-alt me-1"></i>IP: {{ request()->ip() }} ({{ $emp->branch->name ?? 'Office' }})</small>
                     </div>
@@ -70,14 +70,14 @@
                         @if($todayAtt && $todayAtt->clock_in && !$todayAtt->clock_out)
                             <div class="alert alert-success py-2 px-3 mb-0 small d-inline-flex align-items-center gap-2">
                                 <span class="spinner-grow spinner-grow-sm text-success" role="status"></span>
-                                <span>Checked in at <strong>{{ $todayAtt->formatted_clock_in }}</strong></span>
+                                <span>Shift started {{ $todayAtt->date->format('d M') }} at <strong>{{ \App\Support\CompanyTime::format($todayAtt->clock_in) }}</strong></span>
                             </div>
                         @elseif($todayAtt && $todayAtt->clock_out)
                             <div class="alert alert-secondary py-2 px-3 mb-0 small d-inline-flex align-items-center gap-2">
                                 <i class="bi bi-check-circle-fill text-success"></i>
                                 <span>Shift completed:
                                     <strong>{{ $todayAtt->total_hours . ' hrs' }}</strong>
-                                    ({{ $todayAtt->formatted_clock_in }} - {{ $todayAtt->formatted_clock_out }})</span>
+                                    ({{ \App\Support\CompanyTime::format($todayAtt->clock_in) }} - {{ \App\Support\CompanyTime::format($todayAtt->clock_out) }})</span>
                             </div>
                         @else
                             <div class="alert alert-light border py-2 px-3 mb-0 small text-muted d-inline-block">
@@ -480,19 +480,7 @@
 <script>
     // Live Digital Clock
     function updateClock() {
-        const now = new Date();
-        let hours = now.getHours();
-        let minutes = now.getMinutes();
-        let seconds = now.getSeconds();
-        const ampm = hours >= 12 ? 'PM' : 'AM';
-
-        hours = hours % 12;
-        hours = hours ? hours : 12; // 0 becomes 12
-        hours = hours < 10 ? '0' + hours : hours;
-        minutes = minutes < 10 ? '0' + minutes : minutes;
-        seconds = seconds < 10 ? '0' + seconds : seconds;
-
-        const timeStr = `${hours}:${minutes}:${seconds} ${ampm}`;
+        const timeStr = CompanyClock.live(new Date(), @json(\App\Support\CompanyTime::mode()), @json(request()->attributes->get('tenant')?->timezone ?? config('app.timezone')));
         const clockEl = document.getElementById('liveClock');
         if (clockEl) {
             clockEl.innerText = timeStr;

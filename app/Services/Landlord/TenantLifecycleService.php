@@ -11,6 +11,8 @@ use App\Models\Landlord\Subscription;
 use App\Models\Landlord\Tenant;
 use App\Services\Tenant\LicensedUserUsage;
 use App\Services\TenantService;
+use App\Support\PlanFeatures;
+use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -55,6 +57,7 @@ class TenantLifecycleService
 
         try {
             $tenant = DB::connection('landlord')->transaction(function () use ($data, $databaseName, $country, $plan, $planPrice, $logoPath, $administrator, $allocatedUsers, $pricing): Tenant {
+                $currentPlan = resolve(PlanAvailabilityService::class)->assertSelectable($plan->id);
                 $tenant = Tenant::on('landlord')->create([
                     'company_name' => $data['company_name'],
                     'slug' => $data['slug'],
@@ -77,6 +80,7 @@ class TenantLifecycleService
                     'tenant_id' => $tenant->id,
                     'plan_id' => $plan->id,
                     'plan_price_id' => $planPrice->id,
+                    'feature_snapshot' => PlanFeatures::snapshot($currentPlan->features),
                     'billing_currency' => $planPrice->currency,
                     'allocated_users' => $allocatedUsers,
                     'per_user_monthly' => $pricing['per_user_monthly'],
@@ -232,7 +236,7 @@ class TenantLifecycleService
         return $updatedTenant;
     }
 
-    public function approve(Tenant $tenant, LandlordUser $administrator, string $initialPassword): Tenant
+    public function approve(Tenant $tenant, LandlordUser $administrator, string $initialPassword, bool $employeeAdministrator = true): Tenant
     {
         if ($tenant->status !== 'pending') {
             throw new InvalidArgumentException('Only pending tenants can be approved and provisioned.');
@@ -246,12 +250,12 @@ class TenantLifecycleService
         }
 
         try {
-            $this->tenantService->provisionTenant($tenant, $initialPassword);
+            $this->tenantService->provisionTenant($tenant, $initialPassword, $employeeAdministrator);
         } finally {
             $this->tenantService->switchToLandlord();
         }
 
-        return DB::connection('landlord')->transaction(function () use ($tenant, $administrator): Tenant {
+        return DB::connection('landlord')->transaction(function () use ($tenant, $administrator, $employeeAdministrator): Tenant {
             $lockedTenant = Tenant::on('landlord')->lockForUpdate()->findOrFail($tenant->id);
 
             if ($lockedTenant->status !== 'pending') {
@@ -296,7 +300,7 @@ class TenantLifecycleService
                 'workspace_activated',
                 'Workspace activated',
                 'The isolated workspace was provisioned and company access was activated.',
-                ['subscription_id' => $subscription->id],
+                ['subscription_id' => $subscription->id, 'admin_account_type' => $employeeAdministrator ? 'employee' : 'administration'],
                 $administrator,
             );
             $this->activityLogger->record(
@@ -386,10 +390,13 @@ class TenantLifecycleService
     {
         $this->activityLogger->recordDueEvents($tenant);
 
-        return DB::connection('landlord')->transaction(function () use ($tenant, $data, $administrator): Subscription {
+        $update = fn () => DB::connection('landlord')->transaction(function () use ($tenant, $data, $administrator): Subscription {
             $subscription = $tenant->subscription()->lockForUpdate()->first();
             if (! $subscription) {
                 throw new InvalidArgumentException('This tenant does not have a subscription record.');
+            }
+            if ($subscription->billing_managed_at) {
+                throw new InvalidArgumentException('Use Billing payment verification and scheduled changes for this managed subscription. Support extensions are recorded separately.');
             }
 
             $previousStatus = $subscription->status;
@@ -397,6 +404,12 @@ class TenantLifecycleService
             $previousAllocation = $subscription->allocated_users;
             $previousTrialEnd = $subscription->trial_ends_at?->copy();
             $previousExpiry = $subscription->expires_at?->copy();
+            $newEnd = $data['status'] === 'trialing' ? ($data['trial_ends_at'] ?? null) : ($data['expires_at'] ?? null);
+            $oldEnd = $data['status'] === 'trialing' ? $previousTrialEnd : $previousExpiry;
+            if (in_array($data['status'], ['trialing', 'active', 'past_due'], true) && $newEnd
+                && (! $oldEnd || Carbon::parse($newEnd)->greaterThan($oldEnd)) && mb_strlen(trim($data['administrative_reason'] ?? '')) < 5) {
+                throw new InvalidArgumentException('Enter an administrative reason for extending access. This does not record a payment.');
+            }
             $snapshot = [];
             $allocatedUsers = isset($data['allocated_users']) ? (int) $data['allocated_users'] : $previousAllocation;
             $priceChanged = ! empty($data['plan_price_id']) && (int) $data['plan_price_id'] !== (int) $subscription->plan_price_id;
@@ -405,16 +418,14 @@ class TenantLifecycleService
                 if ($allocatedUsers === null) {
                     throw new InvalidArgumentException('Set an allocated user count when changing this legacy subscription plan.');
                 }
-                $usedUsers = $this->licensedUserUsage->forTenant($tenant);
+                $usedUsers = $tenant->status === 'pending' ? 0 : $this->licensedUserUsage->current();
                 if ($allocatedUsers < $usedUsers) {
                     throw new InvalidArgumentException("This company already has {$usedUsers} active employees. Allocate at least {$usedUsers} users.");
                 }
                 $planPriceId = (int) ($data['plan_price_id'] ?? $subscription->plan_price_id);
                 $planPrice = PlanPrice::on('landlord')->with(['plan', 'country'])->findOrFail($planPriceId);
                 $plan = $planPrice->plan;
-                if (! $plan->is_active && $plan->id !== $subscription->plan_id) {
-                    throw new InvalidArgumentException('An inactive plan cannot be assigned to a tenant.');
-                }
+                resolve(PlanAvailabilityService::class)->assertSelectable($plan->id, $subscription);
 
                 if (! $planPrice->is_active || $planPrice->country?->name !== $tenant->country) {
                     throw new InvalidArgumentException('Select an active plan price configured for this company country.');
@@ -424,8 +435,8 @@ class TenantLifecycleService
                     ? [
                         'per_user_monthly' => $subscription->per_user_monthly,
                         'per_user_yearly' => $subscription->per_user_yearly,
-                        'price_monthly' => $this->perUserPricing->total($subscription->per_user_monthly, $allocatedUsers),
-                        'price_yearly' => $this->perUserPricing->total($subscription->per_user_yearly, $allocatedUsers),
+                        'price_monthly' => $this->perUserPricing->total($subscription->per_user_monthly, $allocatedUsers, $subscription->billing_currency),
+                        'price_yearly' => $this->perUserPricing->total($subscription->per_user_yearly, $allocatedUsers, $subscription->billing_currency),
                     ]
                     : $this->perUserPricing->snapshot($planPrice, $allocatedUsers);
                 $snapshot = [
@@ -463,6 +474,7 @@ class TenantLifecycleService
                 'starts_at' => $updatedSubscription->starts_at?->toISOString(),
                 'trial_ends_at' => $updatedSubscription->trial_ends_at?->toISOString(),
                 'expires_at' => $updatedSubscription->expires_at?->toISOString(),
+                'administrative_reason' => $data['administrative_reason'] ?? null,
             ];
             $specificEventRecorded = false;
 
@@ -505,5 +517,11 @@ class TenantLifecycleService
 
             return $updatedSubscription;
         });
+
+        $existing = $tenant->subscription()->first();
+        $capacityChanges = (isset($data['allocated_users']) && (int) $data['allocated_users'] !== $existing?->allocated_users)
+            || (isset($data['plan_price_id']) && (int) $data['plan_price_id'] !== $existing?->plan_price_id);
+
+        return $tenant->status !== 'pending' && $capacityChanges ? $this->licensedUserUsage->withLockedTenant($tenant, $update) : $update();
     }
 }

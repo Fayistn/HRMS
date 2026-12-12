@@ -34,6 +34,7 @@ class LeaveRequest extends Model
         'document_path',
         'status',
         'approved_by',
+        'reviewed_by_user_id',
         'actioned_at',
         'admin_remarks',
         'chargeable_dates',
@@ -74,6 +75,11 @@ class LeaveRequest extends Model
     public function approver(): BelongsTo
     {
         return $this->belongsTo(Employee::class, 'approved_by');
+    }
+
+    public function reviewer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'reviewed_by_user_id');
     }
 
     /**

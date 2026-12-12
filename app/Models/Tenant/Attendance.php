@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models\Tenant;
 
+use App\Services\Tenant\AttendanceInterval;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -33,6 +34,10 @@ class Attendance extends Model
         'date',
         'clock_in',
         'clock_out',
+        'clock_out_date',
+        'attendance_timezone',
+        'clock_in_at_utc',
+        'clock_out_at_utc',
         'total_hours',
         'worked_minutes',
         'payable_minutes',
@@ -63,6 +68,7 @@ class Attendance extends Model
      */
     protected $casts = [
         'date' => 'date',
+        'clock_out_date' => 'date',
         'total_hours' => 'decimal:2',
         'worked_minutes' => 'integer',
         'payable_minutes' => 'integer',
@@ -104,8 +110,9 @@ class Attendance extends Model
             return null;
         }
 
-        return (int) Carbon::parse($this->date->toDateString().' '.$this->clock_in)
-            ->diffInMinutes(Carbon::parse($this->date->toDateString().' '.$this->clock_out));
+        [$start, $end] = AttendanceInterval::bounds($this);
+
+        return $end->greaterThan($start) ? (int) floor($start->diffInMinutes($end)) : null;
     }
 
     /**

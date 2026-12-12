@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>@yield('title', 'Workspace') - {{ $tenant->company_name ?? $currentTenant->company_name ?? 'Workspace' }} HRMS</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -260,9 +261,10 @@
             <div class="menu-title">HR Operations</div>
             
             @php
-                $canViewEmployees = auth()->user()->hasPermission('view_employees');
+                $planAllows = fn (string $feature): bool => \App\Support\PlanFeatures::allows($feature);
+                $canViewEmployees = $planAllows('employee_management') && auth()->user()->hasPermission('view_employees');
                 $canManageEss = $canViewEmployees && auth()->user()->hasAnyPermission(['manage_employee_credentials', 'manage_employees']);
-                $canManageSalary = auth()->user()->hasPermission('view_payroll') && auth()->user()->hasAnyPermission(['manage_salary_structures', 'process_payroll']);
+                $canManageSalary = $planAllows('payroll_processing') && auth()->user()->hasPermission('view_payroll') && auth()->user()->hasAnyPermission(['manage_salary_structures', 'process_payroll']);
                 $employeesOpen = request()->routeIs('tenant.employees.*', 'tenant.employee_ess.*', 'tenant.salary_structures.*');
             @endphp
             @if($canViewEmployees || $canManageSalary)
@@ -287,7 +289,7 @@
                 $canManageAttendance = auth()->user()->hasPermission('manage_attendance');
                 $attendanceOpen = request()->routeIs('tenant.attendance.*');
             @endphp
-            @if($canViewAttendance || $canManageAttendance)
+            @if($planAllows('attendance_tracking') && ($canViewAttendance || $canManageAttendance || auth()->user()->hasPermission('manage_settings')))
             <button type="button" class="menu-link menu-group-toggle {{ $attendanceOpen ? 'active' : '' }}" data-bs-toggle="collapse" data-bs-target="#attendanceSubmenu" aria-controls="attendanceSubmenu" aria-expanded="{{ $attendanceOpen ? 'true' : 'false' }}">
                 <i class="bi bi-clock-history"></i> Attendance <i class="bi bi-chevron-down menu-chevron" aria-hidden="true"></i>
             </button>
@@ -300,46 +302,50 @@
                 @endif
                 @if(auth()->user()->hasPermission('view_own_attendance') || $canManageAttendance)
                     <a href="{{ route('tenant.attendance.breakRequests.index') }}" class="menu-sublink {{ request()->routeIs('tenant.attendance.breakRequests.*') ? 'active' : '' }}" @if(request()->routeIs('tenant.attendance.breakRequests.*')) aria-current="page" @endif>{{ $canManageAttendance ? 'Break Time Corrections' : 'My Break Time Corrections' }}</a>
+                    <a href="{{ route('tenant.attendance.corrections.index') }}" class="menu-sublink {{ request()->routeIs('tenant.attendance.corrections.*') ? 'active' : '' }}">Attendance Corrections</a>
+                @endif
+                @if(auth()->user()->hasPermission('manage_settings'))
+                    <a href="{{ route('tenant.attendance.settings') }}" class="menu-sublink {{ request()->routeIs('tenant.attendance.settings*') ? 'active' : '' }}">Attendance settings</a>
                 @endif
             </nav>
             @endif
 
-            @if(auth()->user()->hasPermission('view_leaves'))
+            @if($planAllows('leave_management') && auth()->user()->hasPermission('view_leaves'))
             <a href="{{ route('tenant.leaves.index') }}" class="menu-link {{ request()->routeIs('tenant.leaves.*') ? 'active' : '' }}">
                 <i class="bi bi-calendar2-check-fill"></i> Leave Requests
             </a>
             @endif
 
-            @if(auth()->user()->hasPermission('view_payroll'))
+            @if($planAllows('payroll_processing') && auth()->user()->hasPermission('view_payroll'))
             <a href="{{ route('tenant.payroll.index') }}" class="menu-link {{ request()->routeIs('tenant.payroll.*') ? 'active' : '' }}">
                 <i class="bi bi-credit-card-fill"></i> Payroll & Slips
             </a>
-            @elseif(auth()->user()->hasPermission('view_own_payslips'))
+            @elseif($planAllows('payroll_processing') && auth()->user()->employee_id && auth()->user()->hasPermission('view_own_payslips'))
             <a href="{{ route('tenant.payroll.my_slips') }}" class="menu-link {{ request()->routeIs('tenant.payroll.*') ? 'active' : '' }}">
                 <i class="bi bi-receipt"></i> My Payslips
             </a>
             @endif
 
-            @if(auth()->user()->hasAnyPermission(['view_assets', 'view_own_assets']))
+            @if($planAllows('asset_management') && auth()->user()->hasAnyPermission(['view_assets', 'view_own_assets']))
             <a href="{{ route('tenant.assets.index') }}" class="menu-link {{ request()->routeIs('tenant.assets.*') ? 'active' : '' }}">
                 <i class="bi bi-laptop-fill"></i> {{ auth()->user()->hasPermission('view_assets') ? 'Company Assets' : 'My Assets' }}
             </a>
             @endif
 
-            @if(auth()->user()->hasPermission('view_reports'))
-            <a href="{{ route('tenant.reports.attendance') }}" class="menu-link {{ request()->routeIs('tenant.reports.*') ? 'active' : '' }}">
+            @if($planAllows('monthly_reports') && ($planAllows('attendance_tracking') || $planAllows('payroll_processing')) && auth()->user()->hasPermission('view_reports'))
+            <a href="{{ route($planAllows('attendance_tracking') ? 'tenant.reports.attendance' : 'tenant.reports.payroll') }}" class="menu-link {{ request()->routeIs('tenant.reports.*') ? 'active' : '' }}">
                 <i class="bi bi-table"></i> Monthly reports
             </a>
             @endif
 
-            @if(auth()->user()->hasPermission('view_audit_logs'))
+            @if($planAllows('audit_logs') && auth()->user()->hasPermission('view_audit_logs'))
             <a href="{{ route('tenant.audit_logs.index') }}" class="menu-link {{ request()->routeIs('tenant.audit_logs.*') ? 'active' : '' }}">
                 <i class="bi bi-shield-lock-fill"></i> Security Audit Trail
             </a>
             @endif
 
             <!-- Organization Configuration (Admin / Settings Access) -->
-            @if(auth()->user()->hasPermission('manage_settings') || auth()->user()->hasPermission('view_organization') || auth()->user()->hasPermission('manage_permissions'))
+            @if(auth()->user()->hasPermission('manage_settings') || auth()->user()->hasPermission('view_organization') || auth()->user()->hasPermission('manage_permissions') || auth()->user()->hasPermission('manage_billing') || auth()->user()->hasPermission('manage_administration_accounts'))
             <div class="menu-title">Settings & Security</div>
             @if(auth()->user()->hasPermission('manage_settings'))
             <a href="{{ route('tenant.settings.index') }}" class="menu-link {{ request()->routeIs('tenant.settings.*') ? 'active' : '' }}"><i class="bi bi-gear"></i> Company settings</a>
@@ -357,7 +363,13 @@
             </a>
             @endif
 
-            @if(auth()->user()->hasPermission('manage_permissions'))
+            @if(auth()->user()->hasPermission('manage_billing'))
+            <a href="{{ route('tenant.billing.index') }}" class="menu-link {{ request()->routeIs('tenant.billing.*') ? 'active' : '' }}"><i class="bi bi-receipt"></i> Subscription & Billing</a>
+            @endif
+            @if(auth()->user()->hasPermission('manage_administration_accounts'))
+            <a href="{{ route('tenant.accounts.index') }}" class="menu-link {{ request()->routeIs('tenant.accounts.*') ? 'active' : '' }}"><i class="bi bi-person-gear"></i> Administration accounts</a>
+            @endif
+            @if($planAllows('custom_roles') && auth()->user()->hasPermission('manage_permissions'))
             <a href="{{ route('tenant.roles.index') }}" class="menu-link {{ request()->routeIs('tenant.roles.*') ? 'active' : '' }}">
                 <i class="bi bi-key-fill text-warning"></i> Roles & Permissions
             </a>
@@ -380,9 +392,9 @@
             </div>
 
             <div class="d-flex align-items-center gap-3 ms-auto">
-                @if(auth()->user()->employee && auth()->user()->hasPermission('clock_own_attendance'))
+                @if($planAllows('attendance_tracking') && auth()->user()->employee && auth()->user()->hasPermission('clock_own_attendance'))
                     @php
-                        $headerTodayAtt = auth()->user()->employee->today_attendance;
+                        $headerTodayAtt = auth()->user()->employee->current_shift_attendance;
                     @endphp
                     <div class="d-none d-sm-flex align-items-center gap-2">
                         @if(!$headerTodayAtt || !$headerTodayAtt->clock_in)
@@ -395,7 +407,7 @@
                         @elseif(!$headerTodayAtt->clock_out)
                             <form method="POST" action="{{ route('tenant.attendance.clockOut') }}" class="d-inline">
                                 @csrf
-                                <button type="submit" class="btn btn-sm btn-outline-danger d-flex align-items-center gap-1 shadow-sm" title="Clocked in at {{ \Carbon\Carbon::parse($headerTodayAtt->clock_in)->format('h:i A') }}">
+                                <button type="submit" class="btn btn-sm btn-outline-danger d-flex align-items-center gap-1 shadow-sm" title="Clocked in at {{ \Carbon\Carbon::parse($headerTodayAtt->clock_in)->format(\App\Support\CompanyTime::pattern()) }}">
                                     <i class="bi bi-box-arrow-right"></i> Clock Out
                                 </button>
                             </form>
@@ -544,6 +556,8 @@
         });
     </script>
     @include('partials.required-field-markers')
+    <script src="{{ asset('js/company-time.js') }}"></script>
+    @include('tenant.attendance.partials.verified-punch')
     @stack('scripts')
 </body>
 </html>

@@ -51,10 +51,14 @@ class WorkScheduleService
         [$startHour, $startMinute] = array_map('intval', explode(':', $data['shift_start']));
         [$endHour, $endMinute] = array_map('intval', explode(':', $data['shift_end']));
         $shiftMinutes = ($endHour * 60 + $endMinute) - ($startHour * 60 + $startMinute);
+        $data['ends_next_day'] = filter_var($data['ends_next_day'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        if ($data['ends_next_day']) {
+            $shiftMinutes += 1440;
+        }
 
-        if ($shiftMinutes <= 0) {
+        if ($shiftMinutes <= 0 || $shiftMinutes > 1440) {
             throw ValidationException::withMessages([
-                'shift_end' => 'Shift end must be later than shift start on the same day.',
+                'shift_end' => 'Check the end time and Ends next day option. A shift must be longer than zero and no longer than 24 hours.',
             ]);
         }
 

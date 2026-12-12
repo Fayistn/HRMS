@@ -84,6 +84,7 @@
             <i class="bi bi-briefcase me-1"></i> Job & Organization
         </button>
     </li>
+    @if(\App\Support\PlanFeatures::allows('document_vault'))
     <li class="nav-item" role="presentation">
         <button class="nav-link fw-semibold text-dark d-flex align-items-center gap-2" id="docs-tab" data-bs-toggle="tab" data-bs-target="#docs" type="button" role="tab">
             <i class="bi bi-folder-fill text-warning"></i> My Documents
@@ -92,6 +93,7 @@
             @endif
         </button>
     </li>
+    @endif
     <li class="nav-item" role="presentation">
         <button class="nav-link fw-semibold text-dark d-flex align-items-center gap-2" id="security-tab" data-bs-toggle="tab" data-bs-target="#security" type="button" role="tab">
             <i class="bi bi-key-fill text-primary"></i> Account Security & Password
@@ -235,6 +237,7 @@
     </div>
 
     <!-- 3. My Documents Pane -->
+    @if(\App\Support\PlanFeatures::allows('document_vault'))
     <div class="tab-pane fade" id="docs" role="tabpanel">
         <div class="card-custom p-0 overflow-hidden shadow-sm border bg-white">
             <div class="table-responsive">
@@ -298,6 +301,7 @@
     </div>
 
     <!-- 4. Account Security & Password Change Pane -->
+    @endif
     <div class="tab-pane fade" id="security" role="tabpanel">
         <div class="row justify-content-center">
             <div class="col-12 col-lg-8">

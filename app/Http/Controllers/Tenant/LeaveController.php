@@ -11,6 +11,7 @@ use App\Http\Requests\Tenant\StoreLeaveRequest;
 use App\Models\Tenant\Employee;
 use App\Models\Tenant\LeaveRequest;
 use App\Models\Tenant\LeaveType;
+use App\Models\Tenant\User;
 use App\Services\Tenant\LeaveService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -42,17 +43,16 @@ class LeaveController extends Controller
             : collect();
 
         $myRequests = $loggedInEmployee
-            ? LeaveRequest::with(['leaveType', 'approver'])
+            ? LeaveRequest::with(['leaveType', 'approver', 'reviewer'])
                 ->where('employee_id', $loggedInEmployee->id)
                 ->orderBy('id', 'desc')
                 ->paginate(10, ['*'], 'my_page')
             : null;
 
         // 2. Company / Department approval queue (for Admins, HR & Managers)
-        $canApprove = auth()->user()->hasPermission('approve_leaves')
-            || auth()->user()->hasPermission('manage_employees');
+        $canApprove = auth()->user()->hasPermission('approve_leaves');
         $canApproveCompanyWide = auth()->user()->hasRole('Company Admin')
-            || auth()->user()->hasRole('HR Manager');
+            || auth()->user()->hasRole('HR Manager') || (! $loggedInEmployee && auth()->user()->hasPermission('approve_leaves'));
 
         $pendingApprovals = $canApprove
             ? $this->leaveService->getPendingApprovals(
@@ -60,7 +60,7 @@ class LeaveController extends Controller
             )
             : collect();
 
-        $companyRequestsQuery = LeaveRequest::with(['employee.branch', 'employee.department', 'leaveType', 'approver'])
+        $companyRequestsQuery = LeaveRequest::with(['employee.branch', 'employee.department', 'leaveType', 'approver', 'reviewer'])
             ->orderBy('id', 'desc');
 
         if ($canApprove && ! $canApproveCompanyWide) {
@@ -114,11 +114,7 @@ class LeaveController extends Controller
      */
     public function approve(ApproveLeaveRequest $request, LeaveRequest $leave): RedirectResponse
     {
-        $approver = auth()->user()->employee ?? Employee::first();
-
-        if (! $approver) {
-            return back()->with('error', 'Approving user must be associated with an active employee.');
-        }
+        $approver = auth()->user();
 
         $this->authorizeLeaveApproval($leave, $approver);
 
@@ -136,11 +132,7 @@ class LeaveController extends Controller
      */
     public function reject(RejectLeaveRequest $request, LeaveRequest $leave): RedirectResponse
     {
-        $approver = auth()->user()->employee ?? Employee::first();
-
-        if (! $approver) {
-            return back()->with('error', 'Rejecting user must be associated with an active employee.');
-        }
+        $approver = auth()->user();
 
         $this->authorizeLeaveApproval($leave, $approver);
 
@@ -221,16 +213,16 @@ class LeaveController extends Controller
         }
     }
 
-    private function authorizeLeaveApproval(LeaveRequest $leave, Employee $approver): void
+    private function authorizeLeaveApproval(LeaveRequest $leave, User $approver): void
     {
         $user = auth()->user();
 
-        if ($leave->employee_id === $approver->id) {
+        if ($leave->employee_id === $approver->employee_id) {
             abort(403, 'Employees cannot approve or reject their own leave requests.');
         }
 
-        $canApproveCompanyWide = $user->hasRole('Company Admin') || $user->hasRole('HR Manager');
-        $isDirectManager = $leave->employee?->reporting_manager_id === $approver->id;
+        $canApproveCompanyWide = $user->hasRole('Company Admin') || $user->hasRole('HR Manager') || (! $user->employee_id && $user->hasPermission('approve_leaves'));
+        $isDirectManager = $approver->employee_id && $leave->employee?->reporting_manager_id === $approver->employee_id;
 
         abort_unless($canApproveCompanyWide || $isDirectManager, 403, 'You may review only leave requests assigned to you.');
     }
@@ -240,7 +232,7 @@ class LeaveController extends Controller
         $user = auth()->user();
         $employee = $user->employee;
         $isOwner = $employee && $leave->employee_id === $employee->id;
-        $canApproveCompanyWide = $user->hasRole('Company Admin') || $user->hasRole('HR Manager');
+        $canApproveCompanyWide = $user->hasRole('Company Admin') || $user->hasRole('HR Manager') || (! $employee && $user->hasPermission('approve_leaves'));
         $isDirectManager = $employee && $leave->employee?->reporting_manager_id === $employee->id;
 
         abort_unless($isOwner || $canApproveCompanyWide || ($user->hasPermission('approve_leaves') && $isDirectManager), 403);

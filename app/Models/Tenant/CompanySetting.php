@@ -14,5 +14,5 @@ class CompanySetting extends Model
 
     protected $guarded = ['id'];
 
-    protected $casts = ['payroll_policy' => 'array', 'holidays' => 'array', 'reviewed_at' => 'datetime'];
+    protected $casts = ['attendance_policy' => 'array', 'payroll_policy' => 'array', 'holidays' => 'array', 'reviewed_at' => 'datetime'];
 }

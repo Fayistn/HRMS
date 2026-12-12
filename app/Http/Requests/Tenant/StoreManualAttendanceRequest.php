@@ -4,11 +4,17 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\Tenant;
 
+use App\Support\CompanyTime;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 class StoreManualAttendanceRequest extends FormRequest
 {
+    protected function prepareForValidation(): void
+    {
+        CompanyTime::normalizeInputs($this, ['clock_in', 'clock_out']);
+    }
+
     /**
      * Determine if the user is authorized to make this request.
      */
@@ -34,7 +40,8 @@ class StoreManualAttendanceRequest extends FormRequest
                     ->whereNull('deleted_at'),
             ],
             'clock_in' => ['nullable', 'date_format:H:i'],
-            'clock_out' => ['nullable', 'date_format:H:i', 'after:clock_in'],
+            'clock_out_date' => ['nullable', 'date_format:Y-m-d'],
+            'clock_out' => ['nullable', 'date_format:H:i'],
             'status' => ['required', Rule::in(['present', 'late', 'half_day', 'absent', 'on_leave', 'holiday'])],
             'notes' => ['nullable', 'string', 'max:500'],
             'break_minutes' => ['nullable', 'integer', 'between:0,1440'],
@@ -52,7 +59,6 @@ class StoreManualAttendanceRequest extends FormRequest
     {
         return [
             'date.unique' => 'An attendance record already exists for this employee on the selected date.',
-            'clock_out.after' => 'The clock-out time must be after the clock-in time.',
         ];
     }
 }

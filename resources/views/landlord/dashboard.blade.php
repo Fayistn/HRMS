@@ -16,6 +16,8 @@
 @endforeach
 </div>
 <div class="d-flex flex-wrap gap-2 mb-4">
+<a class="btn btn-outline-primary" href="{{ route('landlord.billing.index') }}">Payments to verify: {{ $paymentsPending }}</a>
+<a class="btn btn-outline-warning" href="{{ route('landlord.billing.index') }}">In grace: {{ $inGrace }}</a>
 <a class="btn btn-outline-primary" href="{{ route('landlord.tenants.index', ['status'=>'pending']) }}">Awaiting setup: {{ $pendingTenants }}</a>
 <a class="btn btn-outline-secondary" href="{{ route('landlord.subscriptions.index', ['filter'=>'expiring']) }}">Access ending within 14 days</a>
 <a class="btn btn-outline-secondary" href="{{ route('landlord.tenants.index', ['status'=>'suspended']) }}">Suspended: {{ $suspendedTenants }}</a>

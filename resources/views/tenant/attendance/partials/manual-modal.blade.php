@@ -20,17 +20,24 @@
                             @endforeach
                         </select>
                     </div>
-                    <div class="col-12">
-                        <label for="manual_date" class="form-label fw-semibold">Date <span class="required-field-marker" aria-hidden="true">*</span></label>
+                    <div class="col-6">
+                        <label for="manual_date" class="form-label fw-semibold">Clock-in date <span class="required-field-marker" aria-hidden="true">*</span></label>
                         <input type="date" name="date" id="manual_date" class="form-control" value="{{ ($retryCreate ? old('date', $date) : $date) }}" required>
                     </div>
-                    <div class="col-sm-6">
-                        <label for="manual_clock_in" class="form-label fw-semibold">Clock in (24-hour)</label>
-                        <input type="time" name="clock_in" id="manual_clock_in" class="form-control" value="{{ ($retryCreate ? old('clock_in', '09:00') : '09:00') }}">
+                    <div class="col-6 align-self-end">
+                        <label for="manual_clock_in-display" class="form-label fw-semibold">{{ \App\Support\CompanyTime::inputLabel('Clock in') }}</label>
+                        @include('tenant.partials.time-input', ['id' => 'manual_clock_in', 'name' => 'clock_in', 'label' => 'Clock in', 'value' => $retryCreate ? old('clock_in', '09:00') : '09:00', 'retainInput' => $retryCreate])
                     </div>
-                    <div class="col-sm-6">
-                        <label for="manual_clock_out" class="form-label fw-semibold">Clock out (24-hour)</label>
-                        <input type="time" name="clock_out" id="manual_clock_out" class="form-control" value="{{ ($retryCreate ? old('clock_out', '18:00') : '18:00') }}">
+                    <div class="col-6">
+                        <label for="manual_clock_out_date" class="form-label fw-semibold">Clock-out date</label>
+                        <input type="date" name="clock_out_date" id="manual_clock_out_date" class="form-control" value="{{ $retryCreate ? old('clock_out_date', old('date', $date)) : $date }}">
+                    </div>
+                    <div class="col-6 align-self-end">
+                        <label for="manual_clock_out-display" class="form-label fw-semibold">{{ \App\Support\CompanyTime::inputLabel('Clock out') }}</label>
+                        @include('tenant.partials.time-input', ['id' => 'manual_clock_out', 'name' => 'clock_out', 'label' => 'Clock out', 'value' => $retryCreate ? old('clock_out', '18:00') : '18:00', 'retainInput' => $retryCreate])
+                    </div>
+                    <div class="col-12">
+                        <div class="form-text mt-0">Choose the next date when work continues past midnight. The entry stays under its starting date.</div>
                     </div>
                     <div class="col-12">
                         <label for="manual_status" class="form-label fw-semibold">Attendance status <span class="required-field-marker" aria-hidden="true">*</span></label>
@@ -49,6 +56,7 @@
                 @include('tenant.attendance.partials.manual-review', ['reviewKey' => 'create', 'retainInput' => $retryCreate, 'savedReason' => ''])
                 </div>
                 <div class="modal-footer">
+                    @include('tenant.attendance.partials.manual-time-summary')
                     <button type="button" class="btn btn-light border" data-bs-dismiss="modal">Cancel</button>
                     <button type="submit" class="btn btn-primary">Save Attendance</button>
                 </div>

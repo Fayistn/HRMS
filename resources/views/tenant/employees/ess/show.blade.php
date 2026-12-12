@@ -80,7 +80,7 @@
                             <div class="col-7 text-dark">{{ $employee->user?->last_login_at ? $employee->user->last_login_at->diffForHumans() : 'Never logged in' }}</div>
 
                             <div class="col-5 text-muted">Account Created:</div>
-                            <div class="col-7 text-dark">{{ $employee->user?->created_at ? $employee->user->created_at->format('d M Y, h:i A') : 'N/A' }}</div>
+                            <div class="col-7 text-dark">{{ $employee->user?->created_at ? $employee->user->created_at->format('d M Y, '.\App\Support\CompanyTime::pattern()) : 'N/A' }}</div>
                         </div>
                     </div>
                 </div>
@@ -162,6 +162,10 @@
 </div>
 @endif
 
+@if($employee->user && !$employee->user->hasRole('Employee') && auth()->user()->hasRole('Company Admin'))
+<div class="card-custom"><h5>Administration account</h5><p class="text-secondary small">Convert this login to a separate administration account. The employee record stays in place; an active employee and a separate active login use two licences. Only the Company Admin can convert an account.</p>
+<form method="POST" action="{{ route('tenant.accounts.detach', $employee->user) }}">@csrf @method('PUT')<label for="account-conversion-reason" class="form-label">Reason for conversion</label><input id="account-conversion-reason" name="reason" class="form-control mb-3" minlength="5" maxlength="1000" required><button class="btn btn-outline-secondary confirm-action" data-confirm-title="Convert this login?" data-confirm-text="This removes personal ESS access from the login. Employee records and historical approvals remain saved.">Convert to administration account</button></form></div>
+@endif
 @endsection
 
 @push('scripts')

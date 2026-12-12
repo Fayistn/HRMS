@@ -74,17 +74,14 @@ class User extends Authenticatable
 
     /**
      * Check if the user has a specific permission.
-     *
-     * @param string $permission
-     * @return bool
      */
     public function hasPermission(string $permission): bool
     {
-        if (!$this->relationLoaded('role') || !$this->role->relationLoaded('permissions')) {
+        if (! $this->relationLoaded('role') || ($this->role && ! $this->role->relationLoaded('permissions'))) {
             $this->loadMissing('role.permissions');
         }
 
-        if (!$this->role) {
+        if (! $this->role) {
             return false;
         }
 
@@ -99,8 +96,7 @@ class User extends Authenticatable
     /**
      * Check if the user has any of the given permissions.
      *
-     * @param array<int, string>|string $permissions
-     * @return bool
+     * @param  array<int, string>|string  $permissions
      */
     public function hasAnyPermission(array|string $permissions): bool
     {
@@ -119,13 +115,10 @@ class User extends Authenticatable
 
     /**
      * Check if the user holds a specific role.
-     *
-     * @param string $role
-     * @return bool
      */
     public function hasRole(string $role): bool
     {
-        if (!$this->relationLoaded('role')) {
+        if (! $this->relationLoaded('role')) {
             $this->loadMissing('role');
         }
 

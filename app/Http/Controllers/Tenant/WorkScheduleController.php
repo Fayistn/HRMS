@@ -9,6 +9,7 @@ use App\Models\Tenant\Employee;
 use App\Models\Tenant\EmployeeWorkSchedule;
 use App\Models\Tenant\WorkSchedule;
 use App\Services\Tenant\WorkScheduleService;
+use App\Support\CompanyTime;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -36,12 +37,14 @@ class WorkScheduleController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $this->service->save(null, $this->validatedSchedule($request));
+
         return back()->with('success', 'Work schedule created.');
     }
 
     public function update(Request $request, WorkSchedule $workSchedule): RedirectResponse
     {
         $this->service->save($workSchedule, $this->validatedSchedule($request));
+
         return back()->with('success', 'Work schedule updated.');
     }
 
@@ -77,6 +80,7 @@ class WorkScheduleController extends Controller
         } catch (InvalidArgumentException $e) {
             return back()->withInput()->with('error', $e->getMessage());
         }
+
         return back()->with('success', 'Employee schedule assignment updated.');
     }
 
@@ -87,12 +91,14 @@ class WorkScheduleController extends Controller
         } catch (InvalidArgumentException $e) {
             return back()->with('error', $e->getMessage());
         }
+
         return back()->with('success', 'Employee schedule assignment removed.');
     }
 
     /** @return array<string, mixed> */
     private function validatedSchedule(Request $request): array
     {
+        CompanyTime::normalizeInputs($request, ['shift_start', 'shift_end']);
         $normalizedTimes = [];
         foreach (['shift_start', 'shift_end'] as $field) {
             $value = $request->input($field);
@@ -108,6 +114,7 @@ class WorkScheduleController extends Controller
             'timezone' => ['nullable', 'timezone:all'],
             'shift_start' => ['required', 'date_format:H:i'],
             'shift_end' => ['required', 'date_format:H:i', 'different:shift_start'],
+            'ends_next_day' => ['nullable', 'boolean'],
             'working_days' => ['required', 'array', 'min:1'],
             'working_days.*' => ['integer', Rule::in([1, 2, 3, 4, 5, 6, 7])],
             'grace_minutes' => ['required', 'integer', 'between:0,180'],
@@ -119,8 +126,8 @@ class WorkScheduleController extends Controller
             'is_default' => ['required', 'boolean'],
             'is_active' => ['required', 'boolean'],
         ], [
-            'shift_start.date_format' => 'Enter start time in 24-hour format (HH:MM).',
-            'shift_end.date_format' => 'Enter end time in 24-hour format (HH:MM).',
+            'shift_start.date_format' => 'Enter a valid start time.',
+            'shift_end.date_format' => 'Enter a valid end time.',
         ]);
 
         return $data;

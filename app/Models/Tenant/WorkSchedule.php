@@ -15,13 +15,14 @@ class WorkSchedule extends Model
     protected $connection = 'tenant';
 
     protected $fillable = [
-        'name', 'timezone', 'shift_start', 'shift_end', 'working_days',
+        'name', 'timezone', 'shift_start', 'shift_end', 'ends_next_day', 'working_days',
         'grace_minutes', 'standard_day_minutes', 'half_day_minutes',
         'unpaid_break_minutes', 'overtime_after_minutes', 'is_default', 'is_active',
     ];
 
     protected $casts = [
         'working_days' => 'array',
+        'ends_next_day' => 'boolean',
         'grace_minutes' => 'integer',
         'standard_day_minutes' => 'integer',
         'half_day_minutes' => 'integer',

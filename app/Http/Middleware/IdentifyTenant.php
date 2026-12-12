@@ -53,7 +53,8 @@ class IdentifyTenant
             return response()->view('errors.tenant-pending', ['tenant' => $tenant], 423);
         }
 
-        if (in_array($tenant->status, ['suspended', 'terminated'], true)) {
+        $billingAccess = in_array($request->path(), ['login', 'logout', 'billing'], true) || str_starts_with($request->path(), 'billing/');
+        if (in_array($tenant->status, ['suspended', 'terminated'], true) && ! $billingAccess) {
             return response()->view('errors.tenant-suspended', ['tenant' => $tenant], 423);
         }
 

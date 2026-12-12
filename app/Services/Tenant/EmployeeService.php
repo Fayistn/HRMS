@@ -92,6 +92,7 @@ class EmployeeService
 
             // 4. Optionally provision portal user account
             if ($userData && ! empty($userData['create_user_account'])) {
+                $this->employeeCapacityService->assertCanActivateUser(null, $employee);
                 User::create([
                     'employee_id' => $employee->id,
                     'name' => $employee->full_name,
@@ -159,6 +160,10 @@ class EmployeeService
                         'email' => $employee->email,
                         'is_active' => ! empty($userData['portal_access']),
                     ];
+                    $this->employeeCapacityService->assertKeepsCompanyAdmin($user, $userUpdates['is_active'], (int) ($userData['role_id'] ?? $user->role_id));
+                    if ($userUpdates['is_active']) {
+                        $this->employeeCapacityService->assertCanActivateUser($user, $employee);
+                    }
 
                     if (! empty($userData['role_id'])) {
                         $userUpdates['role_id'] = $userData['role_id'];
@@ -175,6 +180,7 @@ class EmployeeService
 
                     $user->update($userUpdates);
                 } elseif (! empty($userData['portal_access']) && ! empty($userData['password'])) {
+                    $this->employeeCapacityService->assertCanActivateUser(null, $employee);
                     // Provision a new user account if none existed yet
                     $defaultRole = Role::where('name', 'Employee')->first();
                     $newUser = User::create([
@@ -218,6 +224,9 @@ class EmployeeService
                 'ess_login_enabled' => (bool) $employee->user?->is_active,
             ];
             $employee = $this->updateEmployee($employee, $data);
+            if ($employee->user) {
+                $this->employeeCapacityService->assertKeepsCompanyAdmin($employee->user, false, (int) $employee->user->role_id);
+            }
             $employee->user?->update(['is_active' => false]);
             $after = [
                 'employee_id' => $employee->id,
@@ -292,7 +301,12 @@ class EmployeeService
     public function resetPassword(Employee $employee, string $newPassword, ?int $roleId = null): User
     {
         return DB::transaction(function () use ($employee, $newPassword, $roleId) {
+            resolve(PayrollPeriodGuard::class)->lock();
             $user = $employee->user;
+            $this->employeeCapacityService->assertCanActivateUser($user, $employee);
+            if ($user) {
+                $this->employeeCapacityService->assertKeepsCompanyAdmin($user, true, $roleId ?? (int) $user->role_id);
+            }
 
             if ($user) {
                 $user->update([
@@ -335,15 +349,18 @@ class EmployeeService
     public function togglePortalAccess(Employee $employee): User
     {
         return DB::transaction(function () use ($employee) {
+            resolve(PayrollPeriodGuard::class)->lock();
             $user = $employee->user;
 
             if (! $user) {
                 throw new \LogicException('Portal access cannot be enabled until an administrator creates the employee account with a secure password.');
             }
 
-            $user->update([
-                'is_active' => ! $user->is_active,
-            ]);
+            $this->employeeCapacityService->assertKeepsCompanyAdmin($user, ! $user->is_active, (int) $user->role_id);
+            if (! $user->is_active) {
+                $this->employeeCapacityService->assertCanActivateUser($user, $employee);
+            }
+            $user->update(['is_active' => ! $user->is_active]);
 
             resolve(AuditService::class)->log('user.access_toggled', null, [
                 'employee_id' => $employee->id,
@@ -376,6 +393,7 @@ class EmployeeService
 
             // Deactivate portal user if active and release user email
             if ($employee->user) {
+                $this->employeeCapacityService->assertKeepsCompanyAdmin($employee->user, false, (int) $employee->user->role_id);
                 $employee->user->update([
                     'is_active' => false,
                     'email' => "deleted_{$timestamp}_{$employee->user->email}",

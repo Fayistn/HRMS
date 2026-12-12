@@ -1,0 +1,42 @@
+# Percentage-based overtime
+
+Implemented on 11 October 2026. This mode is connected to Salary & Benefits, attendance confirmation, payroll and saved calculation explanations. Fixed hourly rates remain available.
+
+## Setup
+
+1. Assign a valid work schedule through Attendance → Work Schedules. Standard working minutes describe the normal work day after excluding the scheduled unpaid break.
+2. Open **Employees → Salary & Benefits → Revise Package**. Enable OT pay and choose **Percentage of basic hourly pay**. Enter the OT percentage. The form shows a read-only preview using the effective date's month and applicable schedule, alongside automatically calculated basic hourly pay and OT rate.
+3. Save with the actual effective date and a reason. Multiple changes can share a date; the latest saved complete package applies, while earlier entries remain in history. New percentage revisions save the automatic rule, not a permanently fixed derived rate. See [same-date salary changes](SAME_DATE_SALARY_CHANGES.md).
+4. HR confirms payable OT minutes in Attendance/Payroll and regenerates the draft before approval, using the existing OT workflow.
+
+150% means 1.5 times basic hourly pay. For a 30-day month and an eight-hour standard work day: INR 18,000 / (30 × 8) = INR 75/hour; 150% gives INR 112.50/hour. Ninety confirmed minutes pays INR 168.75. For a 31-day month the same inputs yield an hourly OT rate of INR 108.87; ninety minutes pays INR 163.31. Calendar days include holidays and scheduled days off in the divisor. This is the explicitly selected application rule, not a statutory default.
+
+## Calculation and history
+
+The shared rate resolver reads basic salary from the effective-dated revision and standard working minutes from the schedule applicable to each attendance date. The number of days comes from that date's payroll month, never the computer's current month. Joining/leaving does not replace the full-month divisor with days employed. Schedule and salary changes within a month produce separate saved rate groups.
+
+The form's read-only `GET /salary-structures/{employee}/overtime-schedule` returns the effective month, scheduled minutes and a schedule-context token. It inherits tenant payroll/management authorization. Saving rejects a stale schedule token, missing schedule, non-positive basic salary or invalid percentage. A posted derived hourly rate or old monthly-hours field is never used. Percentages allow two decimals, greater than zero and at most 1,000%. Standard minutes must be an integer from 1 to 1,440. Rates must be representable between 0.01 and 999,999,999.99.
+
+Integer currency hundredths, integer scheduled minutes and integer percentage hundredths are used. The exact denominator is calendar days × standard minutes; conversion to hours and percentage application happen before the daily configured hourly OT rate is rounded half-up to currency hundredths. The basic hourly display and derived monthly-hours display are informational, never rounded intermediates. Payroll then aggregates configured hourly-rate × confirmed-minutes contributions and rounds the final employee OT amount once. OT remains separate from recurring salary and the absence deduction basis. The existing basic/gross and calendar/fixed-30 absence-deduction policies remain independent and unchanged.
+
+New effective-dated revisions store `{enabled, rate_method: percentage, rate_basis: calendar_schedule, percentage}`. Daily OT context resolves and snapshots the basic monthly salary, calendar days, exact standard minutes, schedule ID, percentage, derived monthly hours and basic/OT hourly rates. Applicable salary/schedule/calendar/attendance changes invalidate affected unfinalized confirmations and draft fingerprints. HR reconfirms and regenerates stale drafts. Published calculations and finalized reviews use saved values only.
+
+Historical explanations read saved daily OT context and rate-policy metadata only. They group different saved percentage/basis configurations separately, even when hourly rates coincide. Fixed and legacy rate policies remain compatible. Published payroll remains unchanged; old slips do not acquire invented percentage metadata.
+
+Earlier percentage revisions without `rate_basis: calendar_schedule` retain their saved hourly rate and explicit monthly-hours basis. They are not silently converted. Fixed hourly rates also remain supported. The manual Monthly hours for OT field is removed from Company settings and the salary form; the obsolete settings key is ignored and removed on the next settings save. No migration or historical backfill is needed. Existing tenant transactions, closed-period locks and audit logging remain in force.
+
+See OVERTIME_VALIDATION.md for actual verification results.
+
+## HR visibility and date-aware prefill (11 October 2026)
+
+The modal includes a **Salary month** selector for month-wise navigation while retaining **Effective from**. A month selection loads settings at the first day of that month and sets the effective date accordingly. HR can change the exact day for a mid-month revision; the month selector stays synchronized. A month can contain multiple packages, so the source notice and history remain authoritative for applicable dates rather than claiming one rate applies to the whole month. The unsaved-edits confirmation covers both selectors and restores both on cancellation. Only the exact effective date is submitted to the existing save action.
+
+Month-selector validation: **7 isolated preview tests / 60 assertions passed**. Browser checks confirmed September/October selection, editable 15 September effective date, cancellation preserving that date and unsaved rate, confirmation loading October's disabled OT package, and the controls fitting a 390 px viewport. No live salary package was saved.
+
+Salary & Benefits labels the employee list **Current salary & benefits**, shows the current basic pay and OT together, retains the current package's effective dates, and identifies the preview month for automatic percentage rates. The history is now a change log with effective date, saved time, change type, before/after values and reason. It has no Current/Replaced badges or dedicated OT-rate column: those badges previously made an OT-only save appear to cancel a salary hike. OT details appear only when the saved OT rule changes (or in an initial enabled package). A later-created backdated OT entry cannot override a salary package with a later effective date. An OT-disabled package remains disabled; rates are never silently inherited from another package. See SALARY_CHANGE_HISTORY.md.
+
+Opening Revise Package or changing its effective date loads the entire saved salary and OT package from read-only `GET /salary-structures/{employee}/package` (`tenant.salary_structures.package`). This route requires the existing payroll read and salary-management permissions and tenant session isolation. The response identifies the revision, source, applicable dates, recurring components, saved OT policy and selected-date OT preview. Dates before the earliest saved revision receive an explicit uncovered notice and empty starter amounts, not the current salary. Employees with no revision history receive their compatibility salary as explicitly labelled starter values, with OT disabled. Archived revisions are excluded.
+
+The modal identifies the source package and its OT setting. Percentage rules prefill their saved percentage and recalculate the preview using the selected date's month/schedule. Missing schedule information retains the saved rule, shows an error and blocks percentage saving. Changing the date after editing asks whether to replace the unsaved values; cancelling restores the old date and preserves edits. Switching employees resets the date/reason. Failed or stale requests cannot permit a save with another employee/date's values. Reading these screens creates no salary revision, audit entry, payroll recalculation or schema change.
+
+Verification: the isolated combined run passed **36 tests / 306 assertions**, covering the seven new preview cases, same-date salary/history/payroll regressions, integer OT rate tests and selected existing OT form/permission/legacy cases. Browser checks on the Aipsoft demo verified September's INR 120/hour versus October's disabled package, cancelling/accepting date changes, percentage preview and 390 px mobile layout. No live salary revision was saved.

@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Models\Landlord\Tenant;
+use App\Models\Tenant\Employee;
+use App\Services\Tenant\EmployeeCapacityService;
+use App\Services\Tenant\PayrollPeriodGuard;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -138,7 +141,7 @@ class TenantService
      *
      * @throws RuntimeException
      */
-    public function provisionTenant(Tenant $tenant, ?string $initialAdminPassword = null): void
+    public function provisionTenant(Tenant $tenant, ?string $initialAdminPassword = null, bool $employeeAdministrator = true): void
     {
         $initialAdminPassword = $this->resolveInitialAdminPassword($initialAdminPassword);
 
@@ -159,7 +162,7 @@ class TenantService
                 throw new RuntimeException('Tenant database seeding failed: '.Artisan::output());
             }
 
-            $this->provisionCompanyAdmin($tenant, $initialAdminPassword);
+            $this->provisionCompanyAdmin($tenant, $initialAdminPassword, $employeeAdministrator);
         } finally {
             $this->switchToLandlord();
         }
@@ -312,13 +315,14 @@ class TenantService
     }
 
     /**
-     * Create the default Company Admin employee and user account for the tenant.
+     * Create the first Company Admin login, with an employee record only when selected.
      */
-    protected function provisionCompanyAdmin(Tenant $tenant, string $initialAdminPassword): void
+    protected function provisionCompanyAdmin(Tenant $tenant, string $initialAdminPassword, bool $employeeAdministrator = true): void
     {
         $this->switchToTenant($tenant);
 
-        DB::connection('tenant')->transaction(function () use ($tenant, $initialAdminPassword) {
+        DB::connection('tenant')->transaction(function () use ($tenant, $initialAdminPassword, $employeeAdministrator) {
+            resolve(PayrollPeriodGuard::class)->lock();
             // Check if Company Admin role exists
             $adminRole = DB::connection('tenant')->table('roles')
                 ->where('name', 'Company Admin')
@@ -336,38 +340,43 @@ class TenantService
                 return;
             }
 
-            $employee = DB::connection('tenant')->table('employees')
-                ->where('email', $tenant->contact_email)
-                ->first();
+            $employeeId = null;
+            if ($employeeAdministrator) {
+                $employee = DB::connection('tenant')->table('employees')
+                    ->where('email', $tenant->contact_email)
+                    ->first();
 
-            if (! $employee) {
-                $contactName = trim((string) $tenant->contact_name);
-                $nameParts = preg_split('/\s+/', $contactName, 2) ?: [];
-                $firstName = trim((string) ($nameParts[0] ?? '')) ?: $tenant->company_name;
-                $lastName = trim((string) ($nameParts[1] ?? '')) ?: 'Admin';
-                $employeeCodeInUse = DB::connection('tenant')->table('employees')
-                    ->where('employee_code', 'EMP-0001')
-                    ->exists();
+                if (! $employee) {
+                    resolve(EmployeeCapacityService::class)->assertCanCreate('active');
+                    $contactName = trim((string) $tenant->contact_name);
+                    $nameParts = preg_split('/\s+/', $contactName, 2) ?: [];
+                    $firstName = trim((string) ($nameParts[0] ?? '')) ?: $tenant->company_name;
+                    $lastName = trim((string) ($nameParts[1] ?? '')) ?: 'Admin';
+                    $employeeCodeInUse = DB::connection('tenant')->table('employees')
+                        ->where('employee_code', 'EMP-0001')
+                        ->exists();
 
-                if ($employeeCodeInUse) {
-                    throw new RuntimeException('Cannot provision the Company Admin because employee code EMP-0001 is already in use.');
+                    if ($employeeCodeInUse) {
+                        throw new RuntimeException('Cannot provision the Company Admin because employee code EMP-0001 is already in use.');
+                    }
+
+                    $employeeId = DB::connection('tenant')->table('employees')->insertGetId([
+                        'employee_code' => 'EMP-0001',
+                        'first_name' => $firstName,
+                        'last_name' => $lastName,
+                        'email' => $tenant->contact_email,
+                        'joining_date' => now()->toDateString(),
+                        'employment_type' => 'full_time',
+                        'employment_status' => 'active',
+                        'payroll_enabled' => false,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    $employeeId = $employee->id;
                 }
-
-                $employeeId = DB::connection('tenant')->table('employees')->insertGetId([
-                    'employee_code' => 'EMP-0001',
-                    'first_name' => $firstName,
-                    'last_name' => $lastName,
-                    'email' => $tenant->contact_email,
-                    'joining_date' => now()->toDateString(),
-                    'employment_type' => 'full_time',
-                    'employment_status' => 'active',
-                    'payroll_enabled' => false,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
-            } else {
-                $employeeId = $employee->id;
             }
+            resolve(EmployeeCapacityService::class)->assertCanActivateUser(null, $employeeId ? Employee::find($employeeId) : null);
 
             DB::connection('tenant')->table('users')->insert([
                 'name' => $tenant->contact_name ?: $tenant->company_name.' Admin',

@@ -7,9 +7,9 @@ namespace App\Services\Tenant;
 use App\Models\Tenant\Attendance;
 use App\Models\Tenant\CompanySetting;
 use App\Models\Tenant\LeaveRequest;
+use App\Models\Tenant\Payroll;
 use App\Models\Tenant\SalaryRevision;
 use App\Models\Tenant\User;
-use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +18,16 @@ use InvalidArgumentException;
 /** Recorded minutes are candidates; only a current, explicit HR confirmation creates payable OT. */
 final class OvertimeService
 {
+    public function salaryInput(?SalaryRevision $revision): array
+    {
+        $input = ['revision_id' => $revision?->id, 'policy' => $revision?->overtime_policy];
+        if (resolve(OvertimeRate::class)->usesSchedule($input['policy'] ?? [])) {
+            $input['basic_salary'] = $revision->components['basic_salary'] ?? '0';
+        }
+
+        return $input;
+    }
+
     public function preview(Attendance $attendance, ?CompanySetting $settings = null, ?array $salary = null, ?array $calendar = null, ?bool $hasLeave = null): array
     {
         $employee = $attendance->employee;
@@ -30,13 +40,24 @@ final class OvertimeService
             $hasLeave = $savedReview['has_approved_leave'];
         }
         if ($salary === null) {
-            $revision = SalaryRevision::where('employee_id', $employee->id)->whereDate('effective_from', '<=', $date)->latest('effective_from')->first();
-            $salary = ['revision_id' => $revision?->id, 'policy' => $revision?->overtime_policy];
+            $revision = SalaryRevision::where('employee_id', $employee->id)->whereDate('effective_from', '<=', $date)->latestEffective()->first();
+            $salary = $this->salaryInput($revision);
         }
         $policy = $salary['policy'] ?? [];
         $enabled = (bool) ($policy['enabled'] ?? false);
         $rate = $enabled ? Money::decimal(Money::minor($policy['hourly_rate'] ?? '0')) : '0.00';
         $calendar ??= resolve(CompanyCalendar::class)->context($employee->id, $date, $settings);
+        $rateError = null;
+        if (! $savedReview && resolve(OvertimeRate::class)->usesSchedule($policy)) {
+            try {
+                $policy = ['enabled' => true] + resolve(OvertimeRate::class)->scheduled($salary['basic_salary'] ?? '0', $date, $policy['percentage'], $calendar);
+                $rate = $policy['hourly_rate'];
+                $salary['policy'] = $policy;
+            } catch (InvalidArgumentException $error) {
+                $rateError = $error->getMessage();
+            }
+        }
+        unset($salary['basic_salary']);
         $hasLeave ??= LeaveRequest::where('employee_id', $employee->id)->where('status', 'approved')
             ->whereDate('start_date', '<=', $date)->whereDate('end_date', '>=', $date)->get()
             ->contains(fn ($leave) => $leave->chargeable_dates === null || in_array($date, $leave->chargeable_dates, true));
@@ -46,12 +67,14 @@ final class OvertimeService
             'clock_in' => $attendance->clock_in, 'clock_out' => $attendance->clock_out,
             'worked_minutes' => $attendance->worked_minutes, 'break_minutes' => $attendance->break_minutes,
             'status' => $attendance->status, 'has_approved_leave' => $hasLeave];
-        $context = $savedReview ?? $context;
+        $context = $savedReview ?? [...$context, ...AttendanceInterval::snapshot($attendance)];
         $error = null;
         $eligible = 0;
         $complete = $attendance->clock_in && $attendance->clock_out && $attendance->worked_minutes !== null && $attendance->break_minutes !== null;
         if ($enabled && ($date < $context['joining_date'] || ($context['leaving_date'] && $date > $context['leaving_date']) || ! $context['payroll_enabled'])) {
             $error = 'This date is outside the employee’s payroll eligibility.';
+        } elseif ($enabled && $rateError !== null) {
+            $error = $rateError;
         } elseif ($enabled && Money::minor($rate) <= 0) {
             $error = 'Set a positive OT rate in Salary & Benefits.';
         } elseif (! $complete) {
@@ -59,10 +82,9 @@ final class OvertimeService
                 $error = 'Complete clock-in, clock-out and break details before confirming OT.';
             }
         } else {
-            $in = Carbon::parse($date.' '.$attendance->clock_in, $calendar['timezone']);
-            $out = Carbon::parse($date.' '.$attendance->clock_out, $calendar['timezone']);
+            [$in, $out] = AttendanceInterval::bounds($attendance, $calendar['timezone']);
             $elapsed = (int) floor($in->diffInMinutes($out));
-            if (! $out->greaterThan($in) || $attendance->break_minutes < 0 || $attendance->break_minutes > $elapsed
+            if (! $out->greaterThan($in) || $elapsed > 1440 || $attendance->break_minutes < 0 || $attendance->break_minutes > $elapsed
                 || $attendance->worked_minutes !== $elapsed - $attendance->break_minutes) {
                 $error = 'Correct inconsistent clock times, break or working minutes in attendance first.';
             } elseif ($hasLeave || ! in_array($attendance->status, ['present', 'late', 'half_day'], true)) {
@@ -102,7 +124,7 @@ final class OvertimeService
         $ids = $attendances->pluck('employee_id')->unique()->all();
         $start = $attendances->min(fn ($row) => $row->date->toDateString());
         $end = $attendances->max(fn ($row) => $row->date->toDateString());
-        $revisions = SalaryRevision::whereIn('employee_id', $ids)->whereDate('effective_from', '<=', $end)->orderBy('effective_from')->get()->groupBy('employee_id');
+        $revisions = SalaryRevision::whereIn('employee_id', $ids)->whereDate('effective_from', '<=', $end)->effectiveTimeline()->get()->groupBy('employee_id');
         $leaves = LeaveRequest::whereIn('employee_id', $ids)->where('status', 'approved')->whereDate('start_date', '<=', $end)->whereDate('end_date', '>=', $start)->get()->groupBy('employee_id');
         $settings = CompanySetting::findOrFail(1);
         $calendar = resolve(CompanyCalendar::class);
@@ -114,16 +136,19 @@ final class OvertimeService
             $hasLeave = $leaves->get($record->employee_id, collect())->contains(fn ($leave) => $leave->start_date->toDateString() <= $date && $leave->end_date->toDateString() >= $date
                 && ($leave->chargeable_dates === null || in_array($date, $leave->chargeable_dates, true)));
 
-            return $this->preview($record, $settings, ['revision_id' => $revision?->id, 'policy' => $revision?->overtime_policy],
+            return $this->preview($record, $settings, $this->salaryInput($revision),
                 $calendar->context($record->employee_id, $date, $settings), $hasLeave);
         })->filter(fn ($row) => $row['enabled'] && ($row['eligible_minutes'] > 0 || $row['confirmed_minutes'] !== null || $row['error'] !== null))->values()->all();
     }
 
-    public function confirm(array $entries, User $reviewer): void
+    /** @return array<int, int> IDs of existing drafts recalculated after confirmation. */
+    public function confirm(array $entries, User $reviewer): array
     {
         abort_unless($reviewer->hasAnyPermission(['manage_attendance', 'process_payroll']), 403);
-        DB::connection('tenant')->transaction(function () use ($entries, $reviewer): void {
+
+        return DB::connection('tenant')->transaction(function () use ($entries, $reviewer): array {
             resolve(PayrollPeriodGuard::class)->lock();
+            $periods = [];
             foreach ($entries as $entry) {
                 $record = Attendance::with('employee')->lockForUpdate()->findOrFail($entry['attendance_id']);
                 resolve(PayrollPeriodGuard::class)->assertOpen($record->date->toDateString());
@@ -154,7 +179,25 @@ final class OvertimeService
                 resolve(AuditService::class)->log('attendance.overtime_confirmed', $before,
                     ['attendance_id' => $record->id, 'eligible_minutes' => $preview['eligible_minutes'], 'confirmed_minutes' => $minutes,
                         'hourly_rate' => $preview['hourly_rate'], 'reason' => $reason, 'context' => $preview['context']], $reviewer);
+                $periods[$record->date->format('Y-m')] = [$record->date->year, $record->date->month];
             }
+
+            if ($periods === []) {
+                return [];
+            }
+            // Refresh derived results only: never create or restore a payroll batch here.
+            $drafts = Payroll::where('status', 'draft')->where(function ($query) use ($periods): void {
+                foreach ($periods as [$year, $month]) {
+                    $query->orWhere(fn ($period) => $period->where('year', $year)->where('month', $month));
+                }
+            })->orderBy('year')->orderBy('month')->lockForUpdate()->get();
+            $recalculated = [];
+            foreach ($drafts as $draft) {
+                resolve(PayrollService::class)->generateMonthlyPayroll($draft->month, $draft->year, $reviewer);
+                $recalculated[] = $draft->id;
+            }
+
+            return $recalculated;
         });
     }
 

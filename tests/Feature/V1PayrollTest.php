@@ -199,7 +199,7 @@ class V1PayrollTest extends TestCase
         $this->get('http://v1.localhost:8000/')->assertOk()->assertSee('HRMS')->assertDontSee('HRMS V1');
         $this->get('http://v1.localhost:8000/settings/company')->assertOk()->assertSee('Company settings')->assertSee('Company holiday calendar');
         $this->get('http://v1.localhost:8000/salary-structures')->assertRedirect('http://v1.localhost:8000/employees/salary-benefits');
-        $this->get('http://v1.localhost:8000/employees/salary-benefits')->assertOk()->assertSee('Salary history');
+        $this->get('http://v1.localhost:8000/employees/salary-benefits')->assertOk()->assertSee('Salary & benefits change history');
         $draft = $this->draft();
         $this->get("http://v1.localhost:8000/payroll/{$draft->id}")->assertOk()->assertSee('Review before approval');
         $this->get('http://v1.localhost:8000/payroll/slips/'.$draft->salarySlips()->first()->id.'/print')->assertOk()->assertSee('DRAFT SALARY REVIEW');

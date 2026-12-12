@@ -18,6 +18,22 @@ use Illuminate\View\View;
 
 class CompanySettingsController extends Controller
 {
+    public function updateDisplay(Request $request): RedirectResponse
+    {
+        $data = $request->validate(['time_format' => ['required', 'string', 'in:12,24']]);
+        DB::connection('tenant')->transaction(function () use ($data): void {
+            $settings = CompanySetting::query()->lockForUpdate()->findOrFail(1);
+            $old = $settings->only('time_format');
+            if ($settings->time_format === $data['time_format']) {
+                return;
+            }
+            $settings->update($data);
+            resolve(AuditService::class)->log('settings.time_format_updated', $old, $settings->fresh()->only('time_format'));
+        });
+
+        return back()->with('success', 'Time format saved. Attendance and payroll calculations are unchanged.');
+    }
+
     public function index(): View
     {
         return view('tenant.settings.v1', ['settings' => CompanySetting::findOrFail(1), 'leaveTypes' => LeaveType::all(), 'employees' => Employee::orderBy('first_name')->get()]);
@@ -38,6 +54,7 @@ class CompanySettingsController extends Controller
             $policy = $settings->payroll_policy;
             $policy['unpaid_basis'] = $data['unpaid_basis'];
             $policy['unpaid_divisor'] = $data['unpaid_divisor'];
+            unset($policy['overtime_monthly_hours']);
             $settings->update(['payroll_policy' => $policy, 'holidays' => $holidays, 'leave_counting' => $data['leave_counting'], 'reviewed_at' => now(), 'reviewed_by' => auth()->id()]);
             resolve(AuditService::class)->log('settings.payroll_reviewed', $old, $settings->fresh()->toArray());
         });
@@ -83,6 +100,6 @@ class CompanySettingsController extends Controller
             return back()->with('error', $error->getMessage());
         }
 
-        return back()->with('success','Opening balance saved. Approved and pending requests were preserved.');
+        return back()->with('success', 'Opening balance saved. Approved and pending requests were preserved.');
     }
 }

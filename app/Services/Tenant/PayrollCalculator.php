@@ -35,7 +35,7 @@ class PayrollCalculator
         $policy += ['unpaid_basis' => 'basic', 'unpaid_divisor' => 'calendar'];
         $policy['version'] = 'salary-preparation-ot-2';
         $policy['attendance_deductions'] = 'working_days_only';
-        $policy['overtime'] = ['rate' => 'effective_dated_fixed_hourly', 'confirmation' => 'hr_required', 'days_off' => 'all_worked_minutes', 'rounding' => 'aggregate_before_rounding'];
+        $policy['overtime'] = ['rate' => 'effective_dated_hourly_fixed_or_percentage', 'percentage_basis' => 'calendar_days_and_applicable_standard_minutes', 'confirmation' => 'hr_required', 'days_off' => 'all_worked_minutes', 'rounding' => 'aggregate_before_rounding'];
         $policy['country'] = 'India';
         $policy['currency'] = 'INR';
         $policy['statutory_mode'] = 'reviewed_manual_amounts';
@@ -54,13 +54,19 @@ class PayrollCalculator
         $calendar = resolve(CompanyCalendar::class);
         $calendar->preload($employees->pluck('id')->all(), $start->toDateString(), $end->toDateString());
         $overtime = resolve(OvertimeService::class);
+        $pendingCorrectionEmployees = \App\Models\Tenant\AttendanceCorrection::where('status', 'pending')
+            ->whereDate('date', '>=', $start->toDateString())->whereDate('date', '<=', $end->toDateString())
+            ->pluck('employee_id')->unique()->all();
         foreach ($employees as $employee) {
+            if (in_array($employee->id, $pendingCorrectionEmployees, true)) {
+                $issues[] = $employee->employee_code.': resolve pending attendance correction requests before payroll approval.';
+            }
             if (in_array($employee->employment_status, ['resigned', 'terminated'], true) && ! $employee->leaving_date) {
                 $issues[] = $employee->employee_code.': enter a leaving date for this inactive employee.';
 
                 continue;
             }
-            $revisions = SalaryRevision::where('employee_id', $employee->id)->orderBy('effective_from')->get();
+            $revisions = SalaryRevision::where('employee_id', $employee->id)->effectiveTimeline()->get();
             $attendance = Attendance::where('employee_id', $employee->id)->whereDate('date', '>=', $start->toDateString())->whereDate('date', '<=', $end->toDateString())->get()->keyBy(fn ($row) => $row->date->toDateString());
             if (AttendanceBreakRequest::where('employee_id', $employee->id)->where('status', 'pending')
                 ->whereHas('attendance', fn ($query) => $query->whereDate('date', '>=', $start->toDateString())->whereDate('date', '<=', $end->toDateString()))->exists()) {
@@ -123,7 +129,7 @@ class PayrollCalculator
                 $ot = null;
                 if ($record) {
                     $record->setRelation('employee', $employee);
-                    $ot = $overtime->preview($record, $settings, ['revision_id' => $revision?->id, 'policy' => $revision?->overtime_policy], $dayContext, $leave !== null);
+                    $ot = $overtime->preview($record, $settings, $overtime->salaryInput($revision), $dayContext, $leave !== null);
                     if ($ot['needs_review']) {
                         $issues[] = $employee->employee_code.': '.$day.' — '.($ot['error'] ?? 'confirm payable OT minutes before payroll approval.');
                     }
@@ -131,7 +137,7 @@ class PayrollCalculator
                 }
                 $dailyInputs[] = ['date' => $day, 'revision_id' => $revision?->id, 'components' => $components, 'is_working_day' => $working,
                     'day_type' => $dayContext['day_type'], 'overtime' => $ot,
-                    'attendance' => $record?->only(['id', 'status', 'clock_in', 'clock_out', 'notes', 'break_minutes', 'scheduled_break_minutes', 'worked_minutes', 'overtime_minutes']), 'leave_id' => $leave?->id, 'unpaid_half_days' => $lossUnits];
+                    'attendance' => $record ? [...$record->only(['id', 'status', 'clock_in', 'clock_out', 'notes', 'break_minutes', 'scheduled_break_minutes', 'worked_minutes', 'overtime_minutes']), ...AttendanceInterval::snapshot($record)] : null, 'leave_id' => $leave?->id, 'unpaid_half_days' => $lossUnits];
             }
             if ($missing) {
                 $issues[] = $employee->employee_code.": {$missing} working days need attendance or approved leave.";

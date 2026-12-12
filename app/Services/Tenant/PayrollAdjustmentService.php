@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Tenant;
 
-use App\Models\Tenant\Employee;
 use App\Models\Tenant\Payroll;
 use App\Models\Tenant\PayrollAdjustment;
+use App\Models\Tenant\User;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -85,14 +85,9 @@ class PayrollAdjustmentService
         ];
     }
 
-    private function processor(): Employee
+    private function processor(): User
     {
-        $employee = auth()->user()?->employee;
-        if (! $employee) {
-            throw new InvalidArgumentException('Your account must be linked to an employee.');
-        }
-
-        return $employee;
+        return auth()->user();
     }
 
     private function recalculate(Payroll $payroll, ?int $employeeId = null): void

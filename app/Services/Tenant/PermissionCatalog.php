@@ -280,6 +280,8 @@ class PermissionCatalog
                         'action' => 'edit',
                         'description' => 'Configure company details, operating currency, and localization preferences.',
                     ],
+                    'manage_billing' => ['label' => 'Manage Subscription & Billing', 'action' => 'special', 'description' => 'Review subscription prices, request licences and submit payments.'],
+                    'manage_administration_accounts' => ['label' => 'Manage Administration Accounts', 'action' => 'special', 'description' => 'Manage named non-employee accounts and their assigned roles.'],
                 ],
             ],
 
