@@ -19,7 +19,7 @@ class LandlordDatabaseSeeder extends Seeder
     {
         $initialAdminPassword = app()->environment('testing')
             ? 'Password@123'
-            : (string) env('LANDLORD_ADMIN_INITIAL_PASSWORD');
+            : (string) config('demo.landlord_password', env('LANDLORD_ADMIN_INITIAL_PASSWORD'));
 
         if (strlen($initialAdminPassword) < 12) {
             throw new RuntimeException('Set LANDLORD_ADMIN_INITIAL_PASSWORD to a unique password of at least 12 characters before seeding the platform administrator.');

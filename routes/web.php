@@ -43,6 +43,12 @@ use Illuminate\Support\Facades\Route;
 | Landing / Home Route
 |--------------------------------------------------------------------------
 */
+Route::get('/demo', function () {
+    abort_unless(app()->environment('local') && config('portfolio.enabled'), 404);
+
+    return view('portfolio-demo');
+});
+
 Route::get('/', fn () => redirect()->route('landlord.login'))->name('home');
 
 /*

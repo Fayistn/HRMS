@@ -48,3 +48,5 @@ Thumbs.db
 
 # Accidental local console output
 /toArray())
+
+!/.env.demo

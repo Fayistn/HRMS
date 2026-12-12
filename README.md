@@ -1,3 +1,7 @@
+# HRMS portfolio demo
+
+[Run the project locally with a fresh database and demo accounts](INSTALL.md).
+
 # Enterprise Multi-Tenant SaaS HRMS
 
 A professional, enterprise-grade **Human Resource Management System (HRMS)** built as a **Multi-Tenant SaaS application** with dedicated database-per-tenant isolation, multi-country localization, role-based access control (RBAC), and full HR lifecycle automation.
